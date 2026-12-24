@@ -1,0 +1,47 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Get k3s kubeconfig
+        run: |
+          aws ssm get-parameter \
+            --name /ai-lab/k3s/kubeconfig \
+            --with-decryption \
+            --query "Parameter.Value" \
+            --output text > kubeconfig.yaml
+
+      - name: Set up kubectl
+        run: |
+          curl -sLO "https://dl.k8s.io/release/$(curl -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          chmod +x kubectl
+          sudo mv kubectl /usr/local/bin/
+
+      - name: Create namespace
+        run: kubectl --kubeconfig kubeconfig.yaml apply -f infra/k8s/namespace.yaml
+
+      - name: Create app secret from GitHub secrets
+        env:
+          CHATBOT_WEBHOOK_SECRET: ${{ secrets.CHATBOT_WEBHOOK_SECRET }}
+          TEAMS_WEBHOOK_SECRET: ${{ secrets.TEAMS_WEBHOOK_SECRET }}
+        run: |
+          kubectl --kubeconfig kubeconfig.yaml create secret generic app-secrets \
+            --namespace ai-lab \
+            --from-literal=CHATBOT_WEBHOOK_SECRET="${CHATBOT_WEBHOOK_SECRET}" \
+            --from-literal=TEAMS_WEBHOOK_SECRET="${TEAMS_WEBHOOK_SECRET}" \
+            --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
+
+      - name: Apply Kubernetes manifests
+        run: kubectl --kubeconfig kubeconfig.yaml apply -f infra/k8s/deployment.yaml -f infra/k8s/service.yaml
+
+      - name: Wait for rollout
+        run: kubectl --kubeconfig kubeconfig.yaml rollout status deployment/app -n ai-lab --timeout=180s
