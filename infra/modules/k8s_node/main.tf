@@ -1,0 +1,97 @@
+variable "region" {
+  type = string
+}
+variable "subnet_id" {
+  type = string
+}
+variable "instance_type" {
+  type    = string
+  default = "t3.micro"
+}
+variable "kubeconfig_ssm" {
+  type = string
+}
+variable "security_groups" {
+  type = list(string)
+}
+variable "ssh_key_name" {
+  type    = string
+  default = null
+}
+
+data "aws_ami" "amazon_linux_2" {
+  most_recent = true
+  owners      = ["amazon"]
+  filter {
+    name   = "name"
+    values = ["amzn2-ami-hvm-*-x86_64-gp2"]
+  }
+}
+
+resource "aws_iam_role" "k8s_node" {
+  name = "ai-lab-k8s-node-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "k8s_node_ssm" {
+  role       = aws_iam_role.k8s_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy_attachment" "k8s_node_ec2ro" {
+  role       = aws_iam_role.k8s_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ReadOnlyAccess"
+}
+
+# Allow the node to publish its kubeconfig to SSM (used by user_data)
+data "aws_caller_identity" "current" {}
+
+resource "aws_iam_role_policy" "k8s_node_put_parameter" {
+  name = "ai-lab-k8s-node-put-parameter"
+  role = aws_iam_role.k8s_node.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "ssm:PutParameter"
+      Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.kubeconfig_ssm}"
+    }]
+  })
+}
+
+resource "aws_iam_instance_profile" "k8s_node" {
+  name = "ai-lab-k8s-node-profile"
+  role = aws_iam_role.k8s_node.name
+}
+
+locals {
+  user_data = templatefile("${path.module}/user_data.sh.tpl", {
+    region         = var.region
+    kubeconfig_ssm = var.kubeconfig_ssm
+  })
+}
+
+resource "aws_instance" "k8s_node" {
+  ami                    = data.aws_ami.amazon_linux_2.id
+  instance_type          = var.instance_type
+  subnet_id              = var.subnet_id
+  vpc_security_group_ids = var.security_groups
+  iam_instance_profile   = aws_iam_instance_profile.k8s_node.name
+  user_data              = base64encode(local.user_data)
+  key_name               = var.ssh_key_name
+
+  tags = {
+    Name = "ai-lab-k8s-node"
+  }
+}
+
+output "instance_id" { value = aws_instance.k8s_node.id }
+output "public_ip" { value = aws_instance.k8s_node.public_ip }
+output "private_ip" { value = aws_instance.k8s_node.private_ip }
