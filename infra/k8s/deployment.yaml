@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: ai-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-lab-app
+  template:
+    metadata:
+      labels:
+        app: ai-lab-app
+    spec:
+      containers:
+        - name: app
+          # Replace with your real registry, e.g.:
+          # image: ghcr.io/<owner>/ai-lab-app:latest
+          # image: docker.io/<owner>/ai-lab-app:latest
+          image: ghcr.io/REPLACE_WITH_YOUR_IMAGE:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: CHATBOT_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: CHATBOT_WEBHOOK_SECRET
+            - name: TEAMS_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: TEAMS_WEBHOOK_SECRET
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "250m"
