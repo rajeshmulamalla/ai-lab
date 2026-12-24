@@ -1,0 +1,48 @@
+#!/bin/bash
+set -e
+
+# System packages
+yum update -y
+yum install -y git docker
+usermod -aG docker ec2-user
+
+# Install GitHub Actions self-hosted runner
+mkdir -p "${runner_dir}"
+cd "${runner_dir}"
+
+curl -o actions-runner-linux-x64-${runner_version}.tar.gz \
+  -L "https://github.com/actions/runner/releases/download/v${runner_version}/actions-runner-linux-x64-${runner_version}.tar.gz"
+
+tar xzf ./actions-runner-linux-x64-${runner_version}.tar.gz
+
+# Fetch registration token from SSM Parameter Store.
+# Retry in case the parameter was created shortly after this instance booted.
+REG_TOKEN=""
+for i in $(seq 1 12); do
+  REG_TOKEN=$(aws ssm get-parameter \
+    --name "${runner_registration_token_ssm}" \
+    --with-decryption \
+    --query "Parameter.Value" \
+    --output text \
+    --region "${region}" 2>/dev/null) && break
+  echo "SSM parameter not available yet, retrying in 10s..."
+  sleep 10
+done
+
+if [ -z "$${REG_TOKEN}" ]; then
+  echo "ERROR: could not fetch runner registration token from SSM."
+  exit 1
+fi
+
+./config.sh \
+  --url "https://github.com/${github_owner}/${github_repo}" \
+  --token "$${REG_TOKEN}" \
+  --unattended \
+  --labels "self-hosted,linux,k8s-runner" \
+  --replace
+
+# Install and start the runner as a system service
+./svc.sh install ec2-user
+./svc.sh start
+
+chown -R ec2-user:ec2-user "${runner_dir}"
