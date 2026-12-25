@@ -3,34 +3,52 @@
 Low-cost multi-purpose request receiver platform: a k3s Kubernetes cluster and a
 GitHub Actions self-hosted runner on free-tier AWS EC2 instances, provisioned
 with Terraform. A FastAPI app deployed to the cluster receives webhooks from a
-chatbot client and a Teams AI assistant.
+chatbot client and a Teams AI assistant, and answers questions with **agentic
+RAG** over documents stored in S3.
 
-See [docs/plans/free-tier-k8s-plan.md](docs/plans/free-tier-k8s-plan.md) for the
-architecture and design decisions.
+See the plans for architecture and design decisions:
+
+- [Phase 1: free-tier cluster + runner](docs/plans/free-tier-k8s-plan.md)
+- [Phase 2: agentic RAG with S3](docs/plans/agentic-rag-s3-plan.md)
 
 ## Layout
 
 ```
 infra/
-├── backend/          # S3 + DynamoDB for Terraform remote state (apply first)
+├── backend/            # S3 + DynamoDB for Terraform remote state (apply first)
 ├── modules/
-│   ├── network/      # VPC, public subnets, security groups
-│   ├── k8s_node/     # EC2 (t3.micro) running k3s
-│   └── github_runner/ # EC2 (t3.micro) running the GitHub Actions runner
-├── k8s/              # Kubernetes manifests for the app (applied by CI/CD)
-├── main.tf           # Root module wiring everything together
-├── variables.tf
-├── outputs.tf
-└── terraform.tfvars.example
-app/                  # FastAPI app + Dockerfile + tests
-.github/workflows/    # ci.yml, deploy.yml (run on the self-hosted runner)
+│   ├── network/        # VPC, public subnets, security groups
+│   ├── k8s_node/       # EC2 (t3.micro) running k3s (+2GB swap)
+│   ├── github_runner/  # EC2 (t3.micro) running the GitHub Actions runner
+│   └── s3_documents/   # documents bucket + S3→SQS events + IAM (Phase 2)
+├── k8s/                # app manifests: namespace, PVC, deployment, NodePort service
+├── main.tf / variables / outputs / terraform.tfvars.example
+app/
+├── main.py             # webhooks + /ask, /files/upload, /documents endpoints
+├── rag/                # agents (ingest + query), Chroma store, parsers, SQS worker
+└── tests/              # offline unit tests (mocked LLM/embeddings/S3)
+.github/workflows/      # ci.yml, deploy.yml (run on the self-hosted runner)
 ```
 
-## Setup
+## Endpoints
+
+| Endpoint | Method | Auth | Purpose |
+|---|---|---|---|
+| `/healthz` | GET | none | liveness |
+| `/webhook/chatbot` | POST | `X-Webhook-Secret` | chatbot messages; questions get a RAG answer |
+| `/webhook/teams` | POST | `X-Webhook-Secret` | Teams messages; same |
+| `/ask` | POST | `X-Webhook-Secret` | `{"question"}` → answer + citations |
+| `/files/upload` | POST | `X-Webhook-Secret` | multipart upload (pdf/docx/txt/md/csv, ≤10 MB) → S3 → ingestion |
+| `/documents` | GET | `X-Webhook-Secret` | list registry (status, chunk counts) |
+| `/documents/{id}` | GET | `X-Webhook-Secret` | document detail + errors |
+| `/documents/{id}/reingest` | POST | `X-Webhook-Secret` | re-ingest one document from S3 |
+| `/documents/rescan` | POST | `X-Webhook-Secret` | re-ingest everything under `raw/` (recovery path) |
+
+## Phase 1 — Cluster, runner, app deployment
 
 ### Prerequisites
 
-- AWS account (free tier) and `terraform` >= 1.0
+- AWS account (free tier), `terraform` >= 1.0
 - A GitHub repository (this one) with Actions enabled
 - AWS credentials configured locally (`aws configure`)
 
@@ -42,14 +60,13 @@ terraform init
 terraform apply
 ```
 
-Then uncomment the `backend "s3"` block in `infra/main.tf`, adjust the bucket
-name if needed, and run `terraform init` again from `infra/`.
+Then uncomment the `backend "s3"` block in `infra/main.tf` and run
+`terraform init` again from `infra/`.
 
 ### Step 2 — GitHub runner registration token
 
-Create a registration token for your repo:
-GitHub → Settings → Actions → Runners → **New self-hosted runner** (copy the
-token shown in the `./config.sh --token ...` command), then store it in SSM:
+GitHub → Settings → Actions → Runners → **New self-hosted runner**, copy the
+token, then store it in SSM:
 
 ```bash
 aws ssm put-parameter \
@@ -59,8 +76,7 @@ aws ssm put-parameter \
   --region us-east-1
 ```
 
-Do this **before** applying Step 3 — the runner instance fetches this token at
-boot.
+Do this **before** Step 3 — the runner instance fetches this token at boot.
 
 ### Step 3 — Provision the infrastructure
 
@@ -71,14 +87,18 @@ terraform init
 terraform apply
 ```
 
-Outputs give you the k8s node public IP and the runner public IP. k3s installs
-itself on the node and publishes its kubeconfig to SSM at
-`/ai-lab/k3s/kubeconfig`.
+Outputs include the k8s node public IP, the runner public IP, the documents
+bucket and the SQS queue URL. The runner is configured to read the bucket/queue
+values from SSM (`/ai-lab/rag/bucket`, `/ai-lab/rag/queue-url`), which the
+deploy workflow turns into the `rag-config` ConfigMap.
+
+> **Applying Phase 2 changes replaces the k8s node** (the user_data change adds
+> a 2 GB swap file). Documents survive in S3; the in-cluster registry/vector
+> store is rebuilt via `POST /documents/rescan` after the next deploy.
 
 ### Step 4 — Build and push the app image
 
-Update `image:` in `infra/k8s/deployment.yaml` to point at your registry
-(GHCR / Docker Hub), then build and push:
+Update `image:` in `infra/k8s/deployment.yaml`, then:
 
 ```bash
 cd app
@@ -88,42 +108,55 @@ docker push ghcr.io/<owner>/ai-lab-app:latest
 
 ### Step 5 — GitHub secrets
 
-In your repo → Settings → Secrets and variables → Actions, add:
+Repo → Settings → Secrets and variables → Actions:
 
-- `CHATBOT_WEBHOOK_SECRET` — secret chatbot clients must send in the
-  `X-Webhook-Secret` header
-- `TEAMS_WEBHOOK_SECRET` — same for the Teams AI assistant
-
-The deploy workflow creates the Kubernetes secret `app-secrets` from these.
+- `CHATBOT_WEBHOOK_SECRET`, `TEAMS_WEBHOOK_SECRET` — webhook secrets
+- `OPENAI_API_KEY` — enables the RAG agents (gpt-4o-mini + text-embedding-3-small)
+- Optional: `OPENAI_BASE_URL` (any OpenAI-compatible endpoint), `RAG_MODEL`, `EMBED_MODEL`
 
 ### Step 6 — Deploy
 
 Push to `main` (or run the **Deploy** workflow manually). The workflow runs on
-your self-hosted runner, fetches the kubeconfig from SSM, and applies
-`infra/k8s/`.
+the self-hosted runner: kubeconfig from SSM, `rag-config` from SSM, secrets,
+PVC, manifests, rollout.
 
-### Step 7 — Test the endpoints
+### Step 7 — Test
 
 ```bash
-NODE_IP=<k8s-node-public-ip from terraform output>
+NODE_IP=<k8s-node-public-ip>
 
-# Health check
+# Health
 curl http://${NODE_IP}:30080/healthz
 
-# Chatbot webhook
+# Upload a document → S3 → SQS → agentic ingestion
+curl -X POST http://${NODE_IP}:30080/files/upload \
+  -H "X-Webhook-Secret: <CHATBOT_WEBHOOK_SECRET>" \
+  -F "file=@manual.pdf"
+
+# Check ingestion status
+curl http://${NODE_IP}:30080/documents \
+  -H "X-Webhook-Secret: <CHATBOT_WEBHOOK_SECRET>"
+
+# Ask a question (agentic RAG with citations)
+curl -X POST http://${NODE_IP}:30080/ask \
+  -H "X-Webhook-Secret: <CHATBOT_WEBHOOK_SECRET>" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "how long is the battery warranty?"}'
+
+# Chatbot webhook (question-shaped messages are answered by the RAG agent)
 curl -X POST http://${NODE_IP}:30080/webhook/chatbot \
   -H "X-Webhook-Secret: <CHATBOT_WEBHOOK_SECRET>" \
   -H "Content-Type: application/json" \
-  -d '{"text": "hello"}'
-
-# Teams webhook
-curl -X POST http://${NODE_IP}:30080/webhook/teams \
-  -H "X-Webhook-Secret: <TEAMS_WEBHOOK_SECRET>" \
-  -H "Content-Type: application/json" \
-  -d '{"type": "message", "text": "hi"}'
+  -d '{"text": "what does the manual say about the warranty?"}'
 ```
 
-Wrong or missing secrets return `401`.
+Files placed **directly** in `s3://<documents-bucket>/raw/...` are picked up too
+(S3 event → SQS → ingestion worker), as long as the file type is supported.
+
+## Cost (approximate, us-east-1, dev scale)
+
+First 12 months ≈ **$0–1/mo** (two t3.micro in free tier, S3/SQS/EBS within
+free allowances, OpenAI API cents at dev scale). Afterwards ≈ **$10–16/mo**.
 
 ## Teardown
 
@@ -131,5 +164,4 @@ Wrong or missing secrets return `401`.
 cd infra && terraform destroy
 ```
 
-The GitHub runner should be removed from GitHub (Settings → Actions → Runners)
-afterwards.
+Remove the runner from GitHub afterwards, and delete `~/.kube` leftovers if any.
