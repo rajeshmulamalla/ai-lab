@@ -1,9 +1,20 @@
+import asyncio
 import hmac
+import logging
 import os
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 
-app = FastAPI(title="ai-lab request receiver")
+from rag import s3, worker
+from rag.config import ALLOWED_EXTENSIONS, settings
+from rag.ingest_agent import ingest_document
+from rag.query_agent import answer_question
+from rag.store import get_store, new_doc_id
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("ai-lab")
 
 CHATBOT_WEBHOOK_SECRET = os.getenv("CHATBOT_WEBHOOK_SECRET", "")
 TEAMS_WEBHOOK_SECRET = os.getenv("TEAMS_WEBHOOK_SECRET", "")
@@ -17,20 +28,156 @@ def _validate_secret(expected: str, provided: str | None) -> None:
         raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
+def _validate_any_secret(provided: str | None) -> bool:
+    for secret in (CHATBOT_WEBHOOK_SECRET, TEAMS_WEBHOOK_SECRET):
+        if secret and provided and hmac.compare_digest(secret, provided):
+            return True
+    return False
+
+
+def _require_api_secret(provided: str | None) -> None:
+    if not _validate_any_secret(provided):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
+
+
+def _extract_question(body) -> str | None:
+    if isinstance(body, dict):
+        text = body.get("text") or body.get("question")
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return None
+
+
+async def _safe_ingest(doc_id: str, s3_key: str, filename: str) -> None:
+    try:
+        result = await asyncio.to_thread(ingest_document, doc_id, s3_key, filename)
+        logger.info("ingestion finished: %s", result)
+    except Exception:
+        logger.exception("ingestion task failed for %s", doc_id)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    worker_task = None
+    if settings.sqs_queue_url:
+        logger.info("starting SQS ingestion worker (queue=%s)", settings.sqs_queue_url)
+        worker_task = asyncio.create_task(worker.run_worker_loop())
+    else:
+        logger.info("SQS queue not configured; uploads are processed in-process")
+    yield
+    if worker_task:
+        worker_task.cancel()
+
+
+app = FastAPI(title="ai-lab request receiver", lifespan=lifespan)
+
+
 @app.get("/healthz")
 async def healthz():
     return {"status": "ok"}
 
 
+async def _handle_chat(source_secret: str, source: str, request: Request, x_webhook_secret: str | None):
+    _validate_secret(source_secret, x_webhook_secret)
+    body = await request.json()
+    question = _extract_question(body)
+    if question:
+        if not settings.llm_enabled:
+            return {"received": True, "source": source, "note": "RAG is disabled (OPENAI_API_KEY not set)"}
+        rag = await asyncio.to_thread(answer_question, question)
+        return {"received": True, "source": source, "answer": rag["answer"], "citations": rag["citations"]}
+    return {"received": True, "source": source, "payload": body}
+
+
 @app.post("/webhook/chatbot")
 async def chatbot_webhook(request: Request, x_webhook_secret: str = Header(default=None)):
-    _validate_secret(CHATBOT_WEBHOOK_SECRET, x_webhook_secret)
-    body = await request.json()
-    return {"received": True, "source": "chatbot", "payload": body}
+    return await _handle_chat(CHATBOT_WEBHOOK_SECRET, "chatbot", request, x_webhook_secret)
 
 
 @app.post("/webhook/teams")
 async def teams_webhook(request: Request, x_webhook_secret: str = Header(default=None)):
-    _validate_secret(TEAMS_WEBHOOK_SECRET, x_webhook_secret)
+    return await _handle_chat(TEAMS_WEBHOOK_SECRET, "teams", request, x_webhook_secret)
+
+
+@app.post("/ask")
+async def ask(request: Request, x_webhook_secret: str = Header(default=None)):
+    _require_api_secret(x_webhook_secret)
+    if not settings.llm_enabled:
+        raise HTTPException(status_code=503, detail="RAG is disabled (OPENAI_API_KEY not set)")
     body = await request.json()
-    return {"received": True, "source": "teams", "payload": body}
+    question = _extract_question(body)
+    if not question:
+        raise HTTPException(status_code=400, detail="body must contain a non-empty 'question' or 'text' field")
+    rag = await asyncio.to_thread(answer_question, question)
+    return {"answer": rag["answer"], "citations": rag["citations"]}
+
+
+@app.post("/files/upload")
+async def upload_file(file: UploadFile = File(...), x_webhook_secret: str = Header(default=None)):
+    _require_api_secret(x_webhook_secret)
+    if not settings.documents_bucket:
+        raise HTTPException(status_code=503, detail="S3 documents bucket not configured")
+    filename = Path(file.filename or "upload").name
+    if Path(filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"file type not allowed; allowed: {sorted(ALLOWED_EXTENSIONS)}")
+    limit = settings.max_upload_mb * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status_code=413, detail=f"file exceeds the {settings.max_upload_mb} MB limit")
+    doc_id = new_doc_id()
+    s3_key = await asyncio.to_thread(s3.upload_bytes, doc_id, filename, data)
+    get_store().create_document(doc_id, s3_key, filename, status="queued")
+    if not settings.sqs_queue_url:
+        # No event queue (local dev): process in-process instead.
+        asyncio.create_task(_safe_ingest(doc_id, s3_key, filename))
+    return {"document_id": doc_id, "s3_key": s3_key, "status": "queued"}
+
+
+@app.get("/documents")
+async def list_documents(x_webhook_secret: str = Header(default=None)):
+    _require_api_secret(x_webhook_secret)
+    return {"documents": get_store().list_documents()}
+
+
+@app.get("/documents/{doc_id}")
+async def get_document(doc_id: str, x_webhook_secret: str = Header(default=None)):
+    _require_api_secret(x_webhook_secret)
+    doc = get_store().get_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    return doc
+
+
+@app.post("/documents/{doc_id}/reingest")
+async def reingest_document(doc_id: str, x_webhook_secret: str = Header(default=None)):
+    _require_api_secret(x_webhook_secret)
+    if not settings.llm_enabled:
+        raise HTTPException(status_code=503, detail="RAG is disabled (OPENAI_API_KEY not set)")
+    doc = get_store().get_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="document not found")
+    get_store().set_status(doc_id, "queued", error=None)
+    asyncio.create_task(_safe_ingest(doc_id, doc["s3_key"], doc["filename"]))
+    return {"document_id": doc_id, "status": "queued"}
+
+
+@app.post("/documents/rescan")
+async def rescan_documents(x_webhook_secret: str = Header(default=None)):
+    """Re-ingest everything under raw/ — recovery path if the node/PVC was replaced."""
+    _require_api_secret(x_webhook_secret)
+    if not settings.documents_bucket or not settings.llm_enabled:
+        raise HTTPException(status_code=503, detail="RAG/S3 is not configured")
+    keys = await asyncio.to_thread(s3.list_raw_objects)
+    store = get_store()
+    enqueued = 0
+    for key in keys:
+        filename = key.rsplit("/", 1)[-1]
+        doc = store.get_document_by_key(key)
+        if doc is None:
+            doc_id = new_doc_id()
+            store.create_document(doc_id, key, filename, status="queued")
+        else:
+            doc_id = doc["doc_id"]
+        asyncio.create_task(_safe_ingest(doc_id, key, filename))
+        enqueued += 1
+    return {"enqueued": enqueued}

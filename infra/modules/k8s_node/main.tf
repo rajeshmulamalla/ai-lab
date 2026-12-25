@@ -95,3 +95,4 @@ resource "aws_instance" "k8s_node" {
 output "instance_id" { value = aws_instance.k8s_node.id }
 output "public_ip" { value = aws_instance.k8s_node.public_ip }
 output "private_ip" { value = aws_instance.k8s_node.private_ip }
+output "iam_role_name" { value = aws_iam_role.k8s_node.name }
