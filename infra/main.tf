@@ -103,6 +103,13 @@ module "github_runner" {
   github_repo                   = var.github_repo
   runner_registration_token_ssm = var.runner_registration_token_ssm
   kubeconfig_ssm                = var.kubeconfig_ssm
+  extra_ssm_parameters          = module.s3_documents.ssm_parameter_paths
   security_groups               = [module.network.runner_sg_id]
   ssh_key_name                  = var.ssh_key_name
+}
+
+# Agentic RAG additions (Phase 2): documents bucket + event queue
+module "s3_documents" {
+  source             = "./modules/s3_documents"
+  k8s_node_role_name = module.k8s_node.iam_role_name
 }

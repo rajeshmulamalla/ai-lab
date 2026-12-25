@@ -25,6 +25,11 @@ variable "runner_version" {
   type        = string
   default     = "2.330.0"
 }
+variable "extra_ssm_parameters" {
+  description = "Additional SSM parameter paths the runner may read (used by the deploy workflow)"
+  type        = list(string)
+  default     = []
+}
 variable "security_groups" {
   type = list(string)
 }
@@ -76,10 +81,13 @@ resource "aws_iam_role_policy" "runner_get_parameters" {
     Statement = [{
       Effect = "Allow"
       Action = "ssm:GetParameter"
-      Resource = [
-        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.runner_registration_token_ssm}",
-        "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.kubeconfig_ssm}",
-      ]
+      Resource = concat(
+        [
+          "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.runner_registration_token_ssm}",
+          "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.kubeconfig_ssm}",
+        ],
+        [for p in var.extra_ssm_parameters : "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${p}"]
+      )
     }]
   })
 }
