@@ -10,6 +10,7 @@ See the plans for architecture and design decisions:
 
 - [Phase 1: free-tier cluster + runner](docs/plans/free-tier-k8s-plan.md)
 - [Phase 2: agentic RAG with S3](docs/plans/agentic-rag-s3-plan.md)
+- [RAG implementation walkthrough](docs/rag-implementation-walkthrough.md) — file-by-file code walkthrough, storage layout, and how a future MCP source (e.g. Atlassian) would fit
 
 ## Layout
 
