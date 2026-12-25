@@ -1,6 +1,15 @@
 #!/bin/bash
 set -e
 
+# 2 GB swap file to absorb memory spikes (RAG parsing/embedding)
+if ! swapon --show | grep -q /swapfile; then
+  dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 # Install k3s (lightweight Kubernetes) — single node cluster
 yum update -y
 curl -sfL https://get.k3s.io | sh -

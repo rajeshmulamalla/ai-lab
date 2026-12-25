@@ -24,3 +24,13 @@ output "runner_registration_token_ssm_path" {
 output "vpc_id" {
   value = module.network.vpc_id
 }
+
+output "documents_bucket" {
+  value       = module.s3_documents.bucket_name
+  description = "S3 bucket holding the RAG source documents"
+}
+
+output "documents_queue_url" {
+  value       = module.s3_documents.queue_url
+  description = "SQS queue receiving S3 ObjectCreated events for ingestion"
+}

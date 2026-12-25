@@ -32,10 +32,22 @@ spec:
                 secretKeyRef:
                   name: app-secrets
                   key: TEAMS_WEBHOOK_SECRET
+          envFrom:
+            - configMapRef:
+                name: rag-config
+            - secretRef:
+                name: rag-secrets
           resources:
             requests:
-              memory: "128Mi"
+              memory: "256Mi"
               cpu: "100m"
             limits:
-              memory: "256Mi"
-              cpu: "250m"
+              memory: "512Mi"
+              cpu: "500m"
+          volumeMounts:
+            - name: rag-data
+              mountPath: /data
+      volumes:
+        - name: rag-data
+          persistentVolumeClaim:
+            claimName: rag-data
