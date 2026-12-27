@@ -34,7 +34,7 @@
 
 ### Enforcement
 
-`main` is protected by a GitHub **ruleset** named `protect-main`, applied by the [Setup branch protection on main](.github/workflows/setup-branch-protection.yml) workflow (`workflow_dispatch` — run it once from the Actions tab; it's idempotent). The ruleset:
+`main` is protected by a GitHub **ruleset** named `protect-main`, configured in GitHub repo settings (**Settings → Rules → Rulesets → New branch ruleset** — branch protection lives in repo settings, not in repo code). The ruleset:
 - ✅ Requires a pull request before merging (0 approvals needed — solo-friendly)
 - ✅ Requires the `test` CI check to pass
 - ✅ Blocks force pushes and branch deletion
