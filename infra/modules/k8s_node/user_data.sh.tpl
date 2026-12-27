@@ -10,9 +10,12 @@ if ! swapon --show | grep -q /swapfile; then
   echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-# Install k3s (lightweight Kubernetes) — single node cluster
+# Install k3s (lightweight Kubernetes) — single node cluster.
+# SKIP_SELINUX_RPM: the k3s-selinux RPM has unresolvable dependencies on
+# Amazon Linux 2 (needs a newer selinux-policy-base than AL2 provides).
+# SELinux is disabled on AL2, so the policy package is unnecessary anyway.
 yum update -y
-curl -sfL https://get.k3s.io | sh -
+curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_SELINUX_RPM=true sh -
 
 # Wait for kubeconfig to appear
 for i in $(seq 1 60); do

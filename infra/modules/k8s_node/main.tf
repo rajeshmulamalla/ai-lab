@@ -85,6 +85,9 @@ resource "aws_instance" "k8s_node" {
   vpc_security_group_ids = var.security_groups
   iam_instance_profile   = aws_iam_instance_profile.k8s_node.name
   user_data              = base64encode(local.user_data)
+  # Bootstrap scripts only run on first boot, so user_data changes must
+  # replace the instance for them to take effect.
+  user_data_replace_on_change = true
   key_name               = var.ssh_key_name
 
   tags = {
