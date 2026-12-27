@@ -38,12 +38,15 @@ variable "ssh_key_name" {
   default = null
 }
 
-data "aws_ami" "amazon_linux_2" {
+# Amazon Linux 2023 is required: the Actions runner bundles node20, which
+# needs glibc >= 2.28. Amazon Linux 2 ships glibc 2.26, so runsvc.sh (the
+# systemd service host) fails instantly there.
+data "aws_ami" "amazon_linux_2023" {
   most_recent = true
   owners      = ["amazon"]
   filter {
     name   = "name"
-    values = ["amzn2-ami-hvm-*-x86_64-gp2"]
+    values = ["al2023-ami-2023.*-kernel-*-x86_64"]
   }
 }
 
@@ -105,7 +108,7 @@ locals {
 }
 
 resource "aws_instance" "runner" {
-  ami                    = data.aws_ami.amazon_linux_2.id
+  ami                    = data.aws_ami.amazon_linux_2023.id
   instance_type          = var.instance_type
   subnet_id              = var.subnet_id
   vpc_security_group_ids = var.security_groups
