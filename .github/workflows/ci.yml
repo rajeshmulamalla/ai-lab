@@ -12,6 +12,22 @@ jobs:
       run:
         working-directory: app
     steps:
+      - name: Debug fetch (temporary)
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p /tmp/dbg && cd /tmp/dbg
+          git init -q
+          git remote add origin "https://github.com/$REPO"
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "=== ls-remote (does token authenticate?) ==="
+          git ls-remote origin 2>&1 | head -6
+          SHA=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          echo "=== trying fetch-by-SHA depth=1 of $SHA ==="
+          GIT_TRACE=1 git -c protocol.version=2 fetch --no-tags --depth=1 origin "+${SHA}:refs/remotes/origin/dbg" 2>&1 | tail -25
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
