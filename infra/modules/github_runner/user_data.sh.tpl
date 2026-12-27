@@ -1,9 +1,9 @@
 #!/bin/bash
 set -e
 
-# System packages
+# System packages (aws-cli: not preinstalled on Amazon Linux 2023)
 yum update -y
-yum install -y git docker
+yum install -y git docker aws-cli
 usermod -aG docker ec2-user
 
 # Install GitHub Actions self-hosted runner
@@ -14,6 +14,11 @@ curl -o actions-runner-linux-x64-${runner_version}.tar.gz \
   -L "https://github.com/actions/runner/releases/download/v${runner_version}/actions-runner-linux-x64-${runner_version}.tar.gz"
 
 tar xzf ./actions-runner-linux-x64-${runner_version}.tar.gz
+
+# Install libicu for the runner's .NET runtime — NOT preinstalled on
+# Amazon Linux 2023. (The runner's own installdependencies.sh does not
+# recognize AL2023 and exits 1, so install the package directly.)
+yum install -y libicu
 
 # config.sh refuses to run as root ("Must not run with sudo"), and the
 # runner files must be owned by the service user before configuration.
