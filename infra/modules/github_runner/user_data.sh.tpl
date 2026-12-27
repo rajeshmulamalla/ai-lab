@@ -15,6 +15,10 @@ curl -o actions-runner-linux-x64-${runner_version}.tar.gz \
 
 tar xzf ./actions-runner-linux-x64-${runner_version}.tar.gz
 
+# config.sh refuses to run as root ("Must not run with sudo"), and the
+# runner files must be owned by the service user before configuration.
+chown -R ec2-user:ec2-user "${runner_dir}"
+
 # Fetch registration token from SSM Parameter Store.
 # Retry in case the parameter was created shortly after this instance booted.
 REG_TOKEN=""
@@ -34,15 +38,15 @@ if [ -z "$${REG_TOKEN}" ]; then
   exit 1
 fi
 
-./config.sh \
-  --url "https://github.com/${github_owner}/${github_repo}" \
-  --token "$${REG_TOKEN}" \
+# Register the runner AS EC2-USER — config.sh exits with "Must not run
+# with sudo" when invoked as root. svc.sh install/start must run as root.
+su ec2-user -c "cd '${runner_dir}' && ./config.sh \
+  --url 'https://github.com/${github_owner}/${github_repo}' \
+  --token '$${REG_TOKEN}' \
   --unattended \
-  --labels "self-hosted,linux,k8s-runner" \
-  --replace
+  --labels 'self-hosted,linux,k8s-runner' \
+  --replace"
 
 # Install and start the runner as a system service
 ./svc.sh install ec2-user
 ./svc.sh start
-
-chown -R ec2-user:ec2-user "${runner_dir}"
