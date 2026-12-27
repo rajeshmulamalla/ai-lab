@@ -19,12 +19,16 @@ variable "ssh_key_name" {
   default = null
 }
 
-data "aws_ami" "amazon_linux_2" {
+# Amazon Linux 2023 is required: current k3s versions (v1.31+) require
+# cgroup v2 for kubelet; Amazon Linux 2 boots with cgroup v1 and kubelet
+# refuses to start ("kubelet is configured to not run on a host using
+# cgroup v1"). AL2023 boots with cgroup v2 (kernel 6.1).
+data "aws_ami" "amazon_linux_2023" {
   most_recent = true
   owners      = ["amazon"]
   filter {
     name   = "name"
-    values = ["amzn2-ami-hvm-*-x86_64-gp2"]
+    values = ["al2023-ami-2023.*-kernel-*-x86_64"]
   }
 }
 
@@ -79,7 +83,7 @@ locals {
 }
 
 resource "aws_instance" "k8s_node" {
-  ami                    = data.aws_ami.amazon_linux_2.id
+  ami                    = data.aws_ami.amazon_linux_2023.id
   instance_type          = var.instance_type
   subnet_id              = var.subnet_id
   vpc_security_group_ids = var.security_groups

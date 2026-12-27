@@ -15,6 +15,12 @@ curl -o actions-runner-linux-x64-${runner_version}.tar.gz \
 
 tar xzf ./actions-runner-linux-x64-${runner_version}.tar.gz
 
+# Install the runner's .NET dependencies (libicu etc.) — NOT preinstalled
+# on Amazon Linux 2023 (it is on AL2). Runs as root via the system package
+# manager; without this config.sh fails with "Libicu's dependencies is
+# missing for Dotnet Core 6.0".
+./bin/installdependencies.sh
+
 # config.sh refuses to run as root ("Must not run with sudo"), and the
 # runner files must be owned by the service user before configuration.
 chown -R ec2-user:ec2-user "${runner_dir}"
