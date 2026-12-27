@@ -40,3 +40,20 @@ GitHub branch protection on `main` should be enabled (Settings → Branches → 
 - ✅ Block force pushes and deletions
 
 If a commit lands on `main` by accident, revert it via a **revert PR** (see PR #4 for an example) rather than force-pushing.
+
+## 🔒 No sensitive information in docs or code
+
+**Never commit real credentials, account identifiers, or environment-specific secrets** to this repo — including in docs, `.md` files, code comments, and commit messages. Assume everything committed is public.
+
+Do **not** include:
+
+- AWS account IDs (e.g. in prose, comments, or examples)
+- Local AWS profile names
+- Real tokens, API keys, passwords, or PATs (even "stale" ones)
+- Hostnames, IPs, or bucket names tied to a real account, when avoidable
+
+Instead:
+
+- Use placeholders in examples: `export AWS_PROFILE=<your-profile>`, `YOUR_RUNNER_REGISTRATION_TOKEN`, `ghcr.io/<owner>/ai-lab-app`
+- Keep real values in your shell, `~/.aws/config`, SSM, or GitHub repo secrets
+- If sensitive data was committed, rotate the credential immediately — removing it from the current revision is not enough (it stays in git history)
