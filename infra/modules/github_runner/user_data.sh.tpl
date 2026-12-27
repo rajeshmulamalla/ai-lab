@@ -1,9 +1,9 @@
 #!/bin/bash
 set -e
 
-# System packages
+# System packages (aws-cli: not preinstalled on Amazon Linux 2023)
 yum update -y
-yum install -y git docker
+yum install -y git docker aws-cli
 usermod -aG docker ec2-user
 
 # Install GitHub Actions self-hosted runner
