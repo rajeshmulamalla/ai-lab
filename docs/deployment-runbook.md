@@ -25,15 +25,15 @@ This keeps `main` clean, reviewable, and protected from accidental direct pushes
 
 ## Prerequisites
 
-- AWS credentials: use `export AWS_PROFILE=rajeshm-admin` (account `<your-account-id>`). The `[default]` keys in `~/.aws/credentials` are stale.
+- AWS credentials: a working local AWS profile. **Never commit profile names, account IDs, or credentials to this repo** — use placeholders in docs and keep real values in your shell or `~/.aws/config`.
 - GitHub repo: `rajeshmulamalla/ai-lab`, default branch `main`.
 - Terraform v1.3.6 (already installed); providers pre-downloaded under `infra/.terraform`.
 
 ## Step 0 — AWS profile
 
 ```bash
-export AWS_PROFILE=rajeshm-admin
-aws sts get-caller-identity   # should return UserId/Arn for rajeshm-admin
+export AWS_PROFILE=<your-profile>
+aws sts get-caller-identity   # verify the expected account before applying
 ```
 
 ## Step 1 — Terraform backend (one-time)
@@ -73,7 +73,7 @@ aws ssm put-parameter \
 
 ```bash
 cp infra/terraform.tfvars.example infra/terraform.tfvars
-# edit: github_owner = "rajeshmulamalla", github_repo = "ai-lab"
+# edit: github_owner / github_repo (see terraform.tfvars.example)
 ```
 
 ## Step 4 — terraform apply (creates everything)
@@ -101,12 +101,12 @@ Only then will queued CI/Deploy runs start executing.
 
 ```bash
 cd app
-docker build -t ghcr.io/rajeshmulamalla/ai-lab-app:latest .
-docker push ghcr.io/rajeshmulamalla/ai-lab-app:latest
+docker build -t ghcr.io/<owner>/ai-lab-app:latest .
+docker push ghcr.io/<owner>/ai-lab-app:latest
 cd ..
 ```
 
-Then edit `infra/k8s/deployment.yaml` to point at your image and commit the change.
+Then edit `infra/k8s/deployment.yaml` to point at your image and commit the change — on a branch, via a PR (see the branch rule above).
 
 ## Step 7 — GitHub repo secrets
 
@@ -121,9 +121,9 @@ Settings → Secrets and variables → Actions:
 | `RAG_MODEL` | No | defaults to `gpt-4o-mini` |
 | `EMBED_MODEL` | No | defaults to `text-embedding-3-small` |
 
-## Step 8 — Push to `main`
+## Step 8 — Merge a PR to `main` to deploy
 
-CI (tests) and Deploy both run on the self-hosted runner:
+CI (tests) and Deploy both run on the self-hosted runner, triggered when a PR merges into `main`:
 
 - **Deploy workflow**: fetches kubeconfig from SSM `/ai-lab/k3s/kubeconfig`, creates ConfigMap `rag-config` from SSM bucket/queue params, creates Secrets `rag-secrets` and `app-secrets` from GitHub secrets, applies k8s manifests (`pvc.yaml`, `deployment.yaml`, `service.yaml`), waits for rollout.
 - **Result**: app pod runs on the k8s node; Chroma (embedded library) + SQLite registry live on PVC `rag-data` mounted at `/data`; S3 bucket is the durable source of truth.
