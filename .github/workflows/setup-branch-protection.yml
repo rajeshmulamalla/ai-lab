@@ -1,0 +1,87 @@
+name: Setup branch protection on main
+
+# Applies the "protect-main" ruleset: require a PR (no approvals needed),
+# require the "test" CI check, block force pushes and branch deletion.
+# Run once from the Actions tab (workflow_dispatch). Idempotent: safe to re-run.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  administration: write
+
+jobs:
+  protect-main:
+    runs-on: self-hosted
+    steps:
+      - name: Create or update the protect-main ruleset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+
+          def api(method, path, data=None):
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/{path}",
+                  method=method,
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                  },
+                  data=json.dumps(data).encode() if data else None,
+              )
+              with urllib.request.urlopen(req) as r:
+                  body = r.read().decode() or "{}"
+                  return json.loads(body)
+
+          ruleset = {
+              "name": "protect-main",
+              "target": "branch",
+              "enforcement": "active",
+              "conditions": {
+                  "ref_name": {"include": ["refs/heads/main"], "exclude": []}
+              },
+              "rules": [
+                  {
+                      "type": "required_status_checks",
+                      "parameters": {"strict": False, "checks": [{"context": "test"}]},
+                  },
+                  {
+                      "type": "pull_request",
+                      "parameters": {
+                          "required_approving_review_count": 0,
+                          "dismiss_stale_reviews": False,
+                          "require_code_owner_review": False,
+                          "require_last_push_approval": False,
+                      },
+                  },
+                  {"type": "non_fast_forward"},
+                  {"type": "deletion"},
+              ],
+          }
+
+          existing = api("GET", "rulesets?includes_parents=0")
+          rs_id = next((r["id"] for r in existing if r.get("name") == "protect-main"), None)
+          if rs_id:
+              api("PUT", f"rulesets/{rs_id}", ruleset)
+              print(f"Updated ruleset protect-main (id {rs_id})")
+          else:
+              created = api("POST", "rulesets", ruleset)
+              print(f"Created ruleset protect-main (id {created['id']})")
+          PYEOF
+
+      - name: Show rules currently applied to main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/rules/branches/main" | python3 -m json.tool

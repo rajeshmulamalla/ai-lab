@@ -34,10 +34,11 @@
 
 ### Enforcement
 
-GitHub branch protection on `main` should be enabled (Settings → Branches → Add rule for `main`):
-- ✅ Require a pull request before merging
-- ✅ Require status checks to pass (CI workflow)
-- ✅ Block force pushes and deletions
+`main` is protected by a GitHub **ruleset** named `protect-main`, applied by the [Setup branch protection on main](.github/workflows/setup-branch-protection.yml) workflow (`workflow_dispatch` — run it once from the Actions tab; it's idempotent). The ruleset:
+- ✅ Requires a pull request before merging (0 approvals needed — solo-friendly)
+- ✅ Requires the `test` CI check to pass
+- ✅ Blocks force pushes and branch deletion
+- ✅ Applies to repository admins too — a direct `git push origin main` is rejected by GitHub
 
 If a commit lands on `main` by accident, revert it via a **revert PR** (see PR #4 for an example) rather than force-pushing.
 
