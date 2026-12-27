@@ -13,7 +13,7 @@ See the plans for architecture and design decisions:
 - [RAG implementation walkthrough](docs/rag-implementation-walkthrough.md) — file-by-file code walkthrough, storage layout, and how a future MCP source (e.g. Atlassian) would fit
 - [Deployment runbook](docs/deployment-runbook.md) — how to bootstrap: Terraform first (creates the runner), then GitHub Actions
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow — **never push directly to `main`**; all changes go through a pull request.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution workflow — **never push directly to `main`**; all changes go through a pull request. AI agents: see [AGENTS.md](AGENTS.md) (`CLAUDE.md` links to it) — those rules are loaded automatically into agent context.
 
 ## Layout
 
