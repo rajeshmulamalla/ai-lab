@@ -8,6 +8,9 @@ on:
 jobs:
   deploy:
     runs-on: self-hosted
+    permissions:
+      # lets the job's GITHUB_TOKEN push the app image to ghcr.io
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -68,6 +71,25 @@ jobs:
             --namespace ai-lab \
             --from-literal=CHATBOT_WEBHOOK_SECRET="${CHATBOT_WEBHOOK_SECRET}" \
             --from-literal=TEAMS_WEBHOOK_SECRET="${TEAMS_WEBHOOK_SECRET}" \
+            --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
+
+      - name: Build and push app image to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -t "ghcr.io/${{ github.repository_owner }}/ai-lab-app:latest" app/
+          docker push "ghcr.io/${{ github.repository_owner }}/ai-lab-app:latest"
+
+      - name: Create GHCR pull secret for the cluster
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          kubectl --kubeconfig kubeconfig.yaml create secret docker-registry regcred \
+            --namespace ai-lab \
+            --docker-server=ghcr.io \
+            --docker-username="${{ github.repository_owner }}" \
+            --docker-password="$GHCR_TOKEN" \
             --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
 
       - name: Apply Kubernetes manifests

@@ -13,12 +13,11 @@ spec:
       labels:
         app: ai-lab-app
     spec:
+      imagePullSecrets:
+        - name: regcred
       containers:
         - name: app
-          # Replace with your real registry, e.g.:
-          # image: ghcr.io/<owner>/ai-lab-app:latest
-          # image: docker.io/<owner>/ai-lab-app:latest
-          image: ghcr.io/REPLACE_WITH_YOUR_IMAGE:latest
+          image: ghcr.io/rajeshmulamalla/ai-lab-app:latest
           ports:
             - containerPort: 8000
           env:
