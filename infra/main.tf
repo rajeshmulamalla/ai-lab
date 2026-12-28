@@ -113,3 +113,8 @@ module "s3_documents" {
   source             = "./modules/s3_documents"
   k8s_node_role_name = module.k8s_node.iam_role_name
 }
+
+# Static React + Vite chatbot frontend (private S3 + CloudFront OAC)
+module "frontend_site" {
+  source = "./modules/frontend_site"
+}

@@ -34,3 +34,13 @@ output "documents_queue_url" {
   value       = module.s3_documents.queue_url
   description = "SQS queue receiving S3 ObjectCreated events for ingestion"
 }
+
+output "frontend_url" {
+  value       = module.frontend_site.url
+  description = "Public HTTPS URL of the chatbot frontend"
+}
+
+output "frontend_distribution_id" {
+  value       = module.frontend_site.distribution_id
+  description = "CloudFront distribution ID for the chatbot frontend"
+}
