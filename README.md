@@ -24,17 +24,19 @@ stored in S3.
 ├── actions/
 │   └── terraform-setup/  # Composite action: OIDC login, backend injection, terraform init
 └── workflows/
-    ├── ci.yml            # Offline pytest suite (ubuntu-latest, push to main & PRs)
+    ├── ci.yml            # Offline pytest suite + frontend build (ubuntu-latest)
     ├── infra.yml         # Terraform plan/apply/destroy (ubuntu-latest via OIDC, infra-ops gate)
-    └── app-deploy.yml    # Build, stage, and roll out the app (manual workflow_dispatch, infra-ops gate)
+    ├── app-deploy.yml    # Build, stage, and roll out the app (manual workflow_dispatch, infra-ops gate)
+    └── frontend-deploy.yml # Build React SPA, sync to S3, invalidate CloudFront (ubuntu-latest, infra-ops gate)
 infra/
 ├── backend/              # S3 + DynamoDB for Terraform remote state (apply first)
-├── github_oidc/          # GitHub Actions OIDC provider + IAM role for infra.yml
+├── github_oidc/          # GitHub Actions OIDC provider + IAM role for infra/frontend workflows
 ├── modules/
 │   ├── network/          # VPC, public subnets, security groups
 │   ├── k8s_node/         # EC2 (t3.micro) running k3s (+2GB swap)
 │   ├── github_runner/    # EC2 (t3.micro) running the self-hosted runner
-│   └── s3_documents/     # Documents bucket + S3→SQS events + IAM
+│   ├── s3_documents/     # Documents bucket + S3→SQS events + IAM
+│   └── frontend_site/    # Private S3 bucket + CloudFront OAC for the React chatbot SPA
 ├── k8s/                  # Namespace, PVC, Deployment, NodePort Service
 └── main.tf / outputs.tf / terraform.tfvars.example
 app/
@@ -52,6 +54,7 @@ docs/                     # Runbook, walkthrough, and architecture plans
 | `ci.yml` | `ubuntu-latest` | Push to `main`, PRs | Fork PRs require approval | Runs `pytest -v` in `app/` |
 | `infra.yml` | `ubuntu-latest` (OIDC) | Manual (`workflow_dispatch`) | `infra-ops` environment | Runs `terraform plan` first, then gated `apply` or `destroy` |
 | `app-deploy.yml` | `self-hosted` | Manual (`workflow_dispatch`) | `infra-ops` environment | Builds/stages app image (airgap S3 pipeline) and rolls out to k3s |
+| `frontend-deploy.yml` | `ubuntu-latest` (OIDC) | Manual (`workflow_dispatch`) | `infra-ops` environment | Builds `frontend/`, syncs `dist/` to S3, invalidates CloudFront |
 
 > **Roadmap:** All workflows are moving to `ubuntu-latest` alongside a planned migration from EC2/k3s to EKS + ECR.
 

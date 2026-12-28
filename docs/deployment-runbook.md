@@ -231,6 +231,17 @@ Notes:
 - Instance `user_data` changes do **not** force instance replacement (`user_data_replace_on_change = false`) — bootstrap only runs at first boot anyway, so `apply` stays idempotent. Rebuild an instance deliberately with `terraform apply -replace=module.github_runner.aws_instance.runner` (or `module.k8s_node.aws_instance.k8s_node`) — a runner rebuild needs a fresh registration token first, and a node rebuild wipes its PVC (recover with `/documents/rescan`).
 - The role is lab-grade (`AdministratorAccess`, but assumable only by this repo's workflows via short-lived OIDC tokens). For a tighter setup, replace the AWS-managed policy in `infra/github_oidc/` with a scoped one.
 
+## Frontend deployment (S3 + CloudFront)
+
+The React + Vite chatbot UI (`frontend/`) is hosted as a static site on a **private S3 bucket** behind **CloudFront with Origin Access Control (OAC)** (`infra/modules/frontend_site/`). It adds zero load to the k3s EC2 node and serves over HTTPS.
+
+1. Wire `module "frontend_site"` into `infra/main.tf` and expose `module.frontend_site.url` in `infra/outputs.tf`, then run **Actions → Infra (`apply`)**.
+   - This creates the private S3 bucket, CloudFront OAC + distribution (`403`/`404` → `/index.html` SPA fallback), and publishes `/ai-lab/frontend/{bucket,distribution-id,url}` to SSM.
+2. Run **Actions → Frontend Deploy → Run workflow** (gated by `infra-ops`).
+   - Runs on **`ubuntu-latest`** via OIDC — it only needs Node 20 to build `frontend/dist/` and the AWS API (S3 + CloudFront), **not** access to the private VPC or k3s API, so it avoids the `t3.micro` runner's memory limits and works even when the EC2 runner is stopped.
+   - Optionally pass `api_base_url` (or set repo variable `VITE_API_BASE_URL`).
+3. **HTTPS / CORS note:** CloudFront serves the UI over `https://`. Browsers block `fetch()` from an HTTPS page to a plain `http://<node-ip>:30080` backend (mixed content). For live browser-to-backend calls, place the backend behind HTTPS (e.g. CloudFront/ALB/Ingress TLS) and set `CORS_ORIGINS` on the FastAPI app to the CloudFront origin.
+
 ## Cost sanity (us-east-1, free tier / low-cost)
 
 | Resource | Tier | Cost |
