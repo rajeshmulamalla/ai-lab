@@ -125,9 +125,13 @@ resource "aws_instance" "k8s_node" {
   vpc_security_group_ids = var.security_groups
   iam_instance_profile   = aws_iam_instance_profile.k8s_node.name
   user_data              = base64encode(local.user_data)
-  # Bootstrap scripts only run on first boot, so user_data changes must
-  # replace the instance for them to take effect.
-  user_data_replace_on_change = true
+  # Bootstrap scripts only run on first boot, and the live instances were
+  # hand-patched to match the current user_data during the airgap work —
+  # so do NOT force a replacement on every user_data text change (that
+  # would wipe the node's PVC and require a full app redeploy). To rebuild
+  # deliberately:
+  #   terraform apply -replace=module.k8s_node.aws_instance.k8s_node
+  user_data_replace_on_change = false
   key_name                    = var.ssh_key_name
 
   # Root volume must be large enough for k3s + the imported app-image tar
