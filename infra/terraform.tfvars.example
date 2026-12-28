@@ -9,3 +9,11 @@ github_repo    = "ai-lab"
 # Optional: name of an existing EC2 key pair for SSH access.
 # Leave unset (null) if you don't need SSH; you can still use SSM Session Manager.
 # ssh_key_name = "my-ec2-key"
+
+# Security groups: SSH is closed by default (no key pair is configured) —
+# access hosts via SSM Session Manager. If you add a key pair, open SSH to
+# your IP only:
+# ssh_ingress_cidrs = ["<your-ip>/32"]
+
+# NodePorts the app actually serves; only 30080 is used.
+# nodeport_ports = [30080]

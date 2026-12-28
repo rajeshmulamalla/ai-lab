@@ -16,7 +16,15 @@ variable "azs" {
 variable "ssh_ingress_cidrs" {
   description = "CIDR blocks allowed to SSH into the runner and k8s node (narrow to your IP in production)"
   type        = list(string)
-  default     = ["0.0.0.0/0"]
+  default     = []
+  # SSH is dead weight unless an EC2 key pair exists (ssh_key_name). Access the
+  # hosts via SSM Session Manager instead — no open port needed.
+}
+
+variable "nodeport_ports" {
+  description = "NodePorts the app actually uses (narrowed from the whole 30000-32767 range)"
+  type        = list(number)
+  default     = [30080]
 }
 
 variable "nodeport_ingress_cidrs" {
@@ -65,12 +73,16 @@ resource "aws_security_group" "runner" {
   name_prefix = "ai-lab-runner-"
   vpc_id      = aws_vpc.main.id
 
-  ingress {
-    description = "SSH"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = var.ssh_ingress_cidrs
+  # SSH only opens if cidrs are set (key pair required); SSM is the access path
+  dynamic "ingress" {
+    for_each = length(var.ssh_ingress_cidrs) > 0 ? [1] : []
+    content {
+      description = "SSH"
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = var.ssh_ingress_cidrs
+    }
   }
 
   egress {
@@ -88,12 +100,16 @@ resource "aws_security_group" "k8s_node" {
   name_prefix = "ai-lab-k8s-node-"
   vpc_id      = aws_vpc.main.id
 
-  ingress {
-    description = "SSH"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = var.ssh_ingress_cidrs
+  # SSH only opens if cidrs are set (key pair required); SSM is the access path
+  dynamic "ingress" {
+    for_each = length(var.ssh_ingress_cidrs) > 0 ? [1] : []
+    content {
+      description = "SSH"
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = var.ssh_ingress_cidrs
+    }
   }
 
   ingress {
@@ -104,12 +120,17 @@ resource "aws_security_group" "k8s_node" {
     security_groups = [aws_security_group.runner.id]
   }
 
-  ingress {
-    description = "NodePort range (webhook endpoints exposed externally)"
-    from_port   = 30000
-    to_port     = 32767
-    protocol    = "tcp"
-    cidr_blocks = var.nodeport_ingress_cidrs
+  # Narrow the NodePort surface to what the app actually serves; nothing else
+  # listens on the 30000-32767 range.
+  dynamic "ingress" {
+    for_each = var.nodeport_ports
+    content {
+      description = "NodePort ${ingress.value} (webhook endpoints exposed externally)"
+      from_port   = ingress.value
+      to_port     = ingress.value
+      protocol    = "tcp"
+      cidr_blocks = var.nodeport_ingress_cidrs
+    }
   }
 
   egress {
