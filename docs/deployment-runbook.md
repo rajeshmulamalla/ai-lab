@@ -59,15 +59,17 @@ cd ..
 
 Terraform does **not** create this — the runner `user_data` fetches it from SSM at boot.
 
-1. Create a GitHub personal access token (classic, `repo` scope) at github.com/settings/tokens.
-2. Store it:
+Get the token from GitHub → Settings → Actions → Runners → **New self-hosted runner** → copy the `--token` value (valid ~1 hour), then store it:
 
 ```bash
 aws ssm put-parameter \
   --name /ai-lab/runner/registration-token \
   --type SecureString \
-  --value <YOUR_PAT>
+  --value <RUNNER_REGISTRATION_TOKEN> \
+  --overwrite
 ```
+
+⚠️ **The token expires ~1 hour after GitHub generates it.** Any `terraform apply` that (re)creates the runner needs a *fresh* token in this parameter — including every redeploy after a teardown.
 
 ## Step 3 — Terraform variables
 
@@ -95,18 +97,21 @@ GitHub → Settings → Actions → Runners → `ai-lab-github-runner` shows **I
 
 Only then will queued CI/Deploy runs start executing.
 
-## Step 6 — Build/push app image + fix deployment.yaml
+## Step 6 — App image: nothing to build manually
 
-`infra/k8s/deployment.yaml` contains `image: ghcr.io/REPLACE_WITH_YOUR_IMAGE:latest`.
+The Deploy workflow builds the image itself, on the runner — the **airgap pipeline** (no container registry, no stored credentials):
 
-```bash
-cd app
-docker build -t ghcr.io/<owner>/ai-lab-app:latest .
-docker push ghcr.io/<owner>/ai-lab-app:latest
-cd ..
+```
+runner: docker build → docker save tar → upload to documents bucket (images/ prefix)
+runner: SSM /ai-lab/app-image/latest = <tar key>
+k8s node: import-app-image.timer (30s) downloads the tar, imports it into k3s
+          containerd, publishes /ai-lab/app-image/imported
+runner: waits for the imported marker → applies manifests → rollout restart
 ```
 
-Then edit `infra/k8s/deployment.yaml` to point at your image and commit the change — on a branch, via a PR (see the branch rule above).
+- The `images/*` tars auto-expire from the bucket after 7 days (only the newest is ever needed).
+- Pods reference `docker.io/library/ai-lab-app:latest` with `imagePullPolicy: Never` — the cluster never pulls from a registry.
+- Redeploy the app at any time (infra up): GitHub → Actions → **Deploy → Run workflow** (`workflow_dispatch`). ~2–4 min with warm docker layer cache; the first build after a teardown takes ~10–20 min on the t3.micro.
 
 ## Step 7 — GitHub repo secrets
 
@@ -125,7 +130,7 @@ Settings → Secrets and variables → Actions:
 
 CI (tests) and Deploy both run on the self-hosted runner, triggered when a PR merges into `main`:
 
-- **Deploy workflow**: fetches kubeconfig from SSM `/ai-lab/k3s/kubeconfig`, creates ConfigMap `rag-config` from SSM bucket/queue params, creates Secrets `rag-secrets` and `app-secrets` from GitHub secrets, applies k8s manifests (`pvc.yaml`, `deployment.yaml`, `service.yaml`), waits for rollout.
+- **Deploy workflow**: fetches kubeconfig from SSM `/ai-lab/k3s/kubeconfig`, creates ConfigMap `rag-config` from SSM bucket/queue params, creates Secrets `rag-secrets` and `app-secrets` from GitHub secrets, builds and stages the app image (airgap pipeline, see Step 6), applies k8s manifests (`pvc.yaml`, `deployment.yaml`, `service.yaml`), restarts the rollout and waits for it.
 - **Result**: app pod runs on the k8s node; Chroma (embedded library) + SQLite registry live on PVC `rag-data` mounted at `/data`; S3 bucket is the durable source of truth.
 
 ## Step 9 — Recovery after node rebuild
@@ -136,11 +141,67 @@ CI (tests) and Deploy both run on the self-hosted runner, triggered when a PR me
 curl -X POST <APP_URL>/documents/rescan   # rebuilds Chroma index from S3
 ```
 
+## Teardown — take everything down
+
+### Re-run a deploy with the infra still up
+
+Nothing to tear down: GitHub → Actions → **Deploy → Run workflow**. Rebuilds the image, re-imports it on the node, rolls the pods (~2–4 min warm, ~10–20 min if the runner's docker cache was wiped).
+
+### Full infrastructure teardown
+
+⚠️ **Data loss — permanent.** `terraform destroy` deletes:
+
+- the **S3 documents bucket** (`force_destroy = true`): every uploaded document and image tar — this was the durable copy,
+- the **PVC** with the Chroma index + SQLite registry (lives on the k8s node's root volume),
+- both EC2 instances and their root volumes.
+
+There is no backup of any of it. If you care about the documents, download them from the bucket first (e.g. `aws s3 sync s3://<documents-bucket>/raw/ ./backup/`).
+
+```bash
+export AWS_PROFILE=<your-profile>
+cd infra
+terraform destroy     # ~5–10 min: VPC, both EC2 instances, IAM roles, documents bucket, SQS, rag SSM params
+```
+
+What survives the destroy (not Terraform-managed):
+
+| Survives | What to do |
+|---|---|
+| SSM `/ai-lab/app-image/latest` + `/ai-lab/app-image/imported` | **Delete them**, else the next node's importer timer errors every 30s (the tar key points into the old, deleted bucket) until the first deploy:<br>`aws ssm delete-parameter --name /ai-lab/app-image/latest`<br>`aws ssm delete-parameter --name /ai-lab/app-image/imported` |
+| SSM `/ai-lab/runner/registration-token` | The value expires ~1 h anyway — **put a fresh one before the next `apply`** (Step 2) |
+| SSM `/ai-lab/k3s/kubeconfig` | Stale until the new node republishes at boot. Nothing to do. |
+| **Terraform state backend** (S3 + DynamoDB, `infra/backend/`) | **Keep it** — it's what makes redeploy fast. Cost while idle ≈ pennies. For true ground-zero: `cd infra/backend && terraform destroy`, then redo Step 1 + `terraform init -migrate-state` on the next deploy. |
+| GitHub runner registrations | The old runner lingers as **Offline**: GitHub → Settings → Actions → Runners → remove it. |
+
+While the infra is down, every push to `main` queues CI/Deploy jobs that wait forever (no runner). Cancel them from the Actions tab or let them sit — they run once a runner is back.
+
+## Redeploy after teardown
+
+```bash
+export AWS_PROFILE=<your-profile>
+
+# 1. Fresh registration token (Step 2 — the old one has long expired)
+aws ssm put-parameter --name /ai-lab/runner/registration-token \
+  --type SecureString --value <FRESH_TOKEN> --overwrite
+
+# 2. Recreate everything (state backend kept, so this is one command)
+cd infra
+terraform apply
+
+# 3. Wait for the runner: GitHub → Settings → Actions → Runners → Idle
+#    (first boot: yum update, Docker, swap, python3.11, runner install — a few minutes)
+
+# 4. Deploy: merge a PR to main, or Actions → Deploy → Run workflow
+```
+
+Everything else self-heals on redeploy: the k8s node publishes a fresh kubeconfig, the runner picks up jobs, and the first Deploy builds + stages + imports the app image end-to-end (see Step 6 — expect ~10–20 min for that first build).
+
 ## Cost sanity (us-east-1, free tier / low-cost)
 
 | Resource | Tier | Cost |
 |---|---|---|
 | t3.micro ×2 | Free tier (750 hrs/mo, first year) | $0 after free tier |
+| EBS 20 GB gp3 ×2 (root volumes) | Free tier includes 30 GB EBS | $0 in year one |
 | S3 / SQS / SSM | Pay-per-request | Pennies at lab scale |
-| DynamoDB | Pay-per-request | Pennies |
-| EBS | Not used | $0 (root volumes only, local-path for PVC) |
+| DynamoDB (locks) | Pay-per-request | Pennies |
+| Surplus CPU credits (t3 "unlimited") | Only during long docker builds | A few cents per build |
