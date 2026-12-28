@@ -42,6 +42,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        env:
+          # This repo uses the SHA-256 object format. checkout's `git init`
+          # defaults to sha1, so its fetch-by-SHA fails with "couldn't find
+          # remote ref" — the same issue fixed on the self-hosted runner via
+          # GIT_DEFAULT_HASH=sha256 in its .env.
+          GIT_DEFAULT_HASH: sha256
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -91,6 +97,12 @@ jobs:
     environment: infra-ops
     steps:
       - uses: actions/checkout@v4
+        env:
+          # This repo uses the SHA-256 object format. checkout's `git init`
+          # defaults to sha1, so its fetch-by-SHA fails with "couldn't find
+          # remote ref" — the same issue fixed on the self-hosted runner via
+          # GIT_DEFAULT_HASH=sha256 in its .env.
+          GIT_DEFAULT_HASH: sha256
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
