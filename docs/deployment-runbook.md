@@ -235,6 +235,7 @@ Notes:
 - The OIDC trust policy pins access to this repo's `main` branch and the `infra-ops` environment — dispatch from `main` (the default).
 - An `apply` that recreates the runner needs a **fresh registration token** in SSM (they expire ~1 h). Either put one there manually (Step 2) before running, or store a PAT with `repo` scope as the Actions secret **`GH_PAT_RUNNER_ADMIN`** — the workflow then refreshes the token automatically before applying.
 - `destroy` auto-deletes the `/ai-lab/app-image/*` SSM parameters; remove the stale **Offline** runner entry in GitHub → Settings → Actions → Runners at your leisure.
+- Instance `user_data` changes do **not** force instance replacement (`user_data_replace_on_change = false`) — bootstrap only runs at first boot anyway, so `apply` stays idempotent. Rebuild an instance deliberately with `terraform apply -replace=module.github_runner.aws_instance.runner` (or `module.k8s_node.aws_instance.k8s_node`) — a runner rebuild needs a fresh registration token first, and a node rebuild wipes its PVC (recover with `/documents/rescan`).
 - The role is lab-grade (`AdministratorAccess`, but assumable only by this repo's workflows via short-lived OIDC tokens). For a tighter setup, replace the AWS-managed policy in `infra/github_oidc/` with a scoped one.
 
 ## Cost sanity (us-east-1, free tier / low-cost)

@@ -142,9 +142,13 @@ resource "aws_instance" "runner" {
   vpc_security_group_ids = var.security_groups
   iam_instance_profile   = aws_iam_instance_profile.runner.name
   user_data              = base64encode(local.user_data)
-  # Bootstrap scripts only run on first boot, so user_data changes must
-  # replace the instance for them to take effect.
-  user_data_replace_on_change = true
+  # Bootstrap scripts only run on first boot, and the live instances were
+  # hand-patched to match the current user_data during the airgap work —
+  # so do NOT force a replacement on every user_data text change (that
+  # would churn the whole stack: wiped PVC, re-registered runner needing
+  # a fresh token, etc.). To rebuild deliberately:
+  #   terraform apply -replace=module.github_runner.aws_instance.runner
+  user_data_replace_on_change = false
   key_name                    = var.ssh_key_name
 
   # Root volume must hold the docker build cache + the docker-save tar of the
