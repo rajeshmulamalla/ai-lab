@@ -3,12 +3,9 @@ name: Infra
 # Terraform plan / apply / destroy for the whole stack, on GitHub-HOSTED
 # runners via OIDC — never on the self-hosted runner (destroy deletes it).
 #
-# One-time setup (docs/deployment-runbook.md — "Infra workflow"):
-#   1. cd infra/github_oidc && terraform init && terraform apply
-#   2. copy the role_arn output into the repo Actions VARIABLE
-#      AWS_INFRA_ROLE_ARN (Settings -> Secrets and variables -> Actions)
-#   3. optional protection: Settings -> Environments -> infra-ops ->
-#      required reviewers (+ deployment branches: main only)
+# All jobs run through the `infra-ops` environment (required reviewers +
+# main-only branch rule). When apply or destroy is selected, `plan` runs
+# first so you can review the exact changes before approving execution.
 
 on:
   workflow_dispatch:
@@ -44,15 +41,20 @@ env:
 jobs:
   plan:
     name: terraform plan
-    if: inputs.action == 'plan'
     runs-on: ubuntu-latest
+    environment: infra-ops
     steps:
+      # Fail fast before authenticating or planning if destroy wasn't confirmed.
+      - name: Confirm destroy
+        if: inputs.action == 'destroy' && inputs.confirm_destroy != 'destroy'
+        run: |
+          echo "::error::Refusing to destroy: set the confirm_destroy input to \"destroy\"."
+          exit 1
+
       - uses: actions/checkout@v4
         env:
           # This repo uses the SHA-256 object format. checkout's `git init`
-          # defaults to sha1, so its fetch-by-SHA fails with "couldn't find
-          # remote ref" — the same issue fixed on the self-hosted runner via
-          # GIT_DEFAULT_HASH=sha256 in its .env.
+          # defaults to sha1, so its fetch-by-SHA fails without this.
           GIT_DEFAULT_HASH: sha256
 
       - uses: ./.github/actions/terraform-setup
@@ -66,23 +68,20 @@ jobs:
         run: terraform -chdir="${TF_DIR}" validate
 
       - name: terraform plan (preview changes)
+        if: inputs.action != 'destroy'
         run: terraform -chdir="${TF_DIR}" plan -input=false -no-color
+
+      - name: terraform plan -destroy (preview deletions)
+        if: inputs.action == 'destroy'
+        run: terraform -chdir="${TF_DIR}" plan -destroy -input=false -no-color
 
   apply-or-destroy:
     name: terraform ${{ inputs.action }}
+    needs: plan
     if: inputs.action == 'apply' || inputs.action == 'destroy'
     runs-on: ubuntu-latest
-    # If protection rules are configured on this environment in GitHub
-    # (required reviewers), the job waits for approval before running.
     environment: infra-ops
     steps:
-      # Fail fast before authenticating or touching state if destroy wasn't confirmed.
-      - name: Confirm destroy
-        if: inputs.action == 'destroy' && inputs.confirm_destroy != 'destroy'
-        run: |
-          echo "::error::Refusing to destroy: set the confirm_destroy input to \"destroy\"."
-          exit 1
-
       - uses: actions/checkout@v4
         env:
           GIT_DEFAULT_HASH: sha256
