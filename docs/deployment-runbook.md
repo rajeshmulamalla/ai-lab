@@ -163,6 +163,8 @@ cd infra
 terraform destroy     # ~5–10 min: VPC, both EC2 instances, IAM roles, documents bucket, SQS, rag SSM params
 ```
 
+Prefer running it from GitHub instead? Actions → **Infra** → Run workflow → `action: destroy` (see "Operating infrastructure from GitHub Actions" below) — it also cleans up the `/ai-lab/app-image/*` parameters for you.
+
 What survives the destroy (not Terraform-managed):
 
 | Survives | What to do |
@@ -187,6 +189,7 @@ aws ssm put-parameter --name /ai-lab/runner/registration-token \
 # 2. Recreate everything (state backend kept, so this is one command)
 cd infra
 terraform apply
+#    ...or from GitHub: Actions -> Infra -> Run workflow -> apply
 
 # 3. Wait for the runner: GitHub → Settings → Actions → Runners → Idle
 #    (first boot: yum update, Docker, swap, python3.11, runner install — a few minutes)
@@ -195,6 +198,44 @@ terraform apply
 ```
 
 Everything else self-heals on redeploy: the k8s node publishes a fresh kubeconfig, the runner picks up jobs, and the first Deploy builds + stages + imports the app image end-to-end (see Step 6 — expect ~10–20 min for that first build).
+
+## Operating infrastructure from GitHub Actions — the `Infra` workflow
+
+`terraform plan / apply / destroy` can also be run entirely from GitHub: Actions → **Infra → Run workflow**. Jobs run on **GitHub-hosted** runners via OIDC, so they work even while your infra is down — including the destroy itself, which runs remotely instead of dying with the self-hosted runner it deletes. No AWS keys are stored in GitHub (short-lived OIDC tokens only).
+
+### One-time bootstrap
+
+```bash
+export AWS_PROFILE=<your-profile>
+cd infra/github_oidc
+terraform init
+terraform apply      # creates the GitHub OIDC provider + role ai-lab-github-infra
+```
+
+Copy the `role_arn` output, then in GitHub → Settings → Secrets and variables → **Actions → Variables** add:
+
+| Variable | Value |
+|---|---|
+| `AWS_INFRA_ROLE_ARN` | the `role_arn` output above |
+
+Optional but recommended gate for the destructive actions: GitHub → Settings → **Environments** → `infra-ops` → add **required reviewers** and restrict **deployment branches** to `main`. The workflow's apply/destroy jobs run in that environment, so they wait for a human approval before executing (`plan` always runs freely).
+
+### Using it
+
+Actions → **Infra** → **Run workflow** (from `main`) → choose:
+
+| Input | Meaning |
+|---|---|
+| `action: plan` | preview pending changes (read-only) |
+| `action: apply` | create/update the whole stack |
+| `action: destroy` | tear the stack down — also requires typing `destroy` into `confirm_destroy` |
+
+Notes:
+
+- The OIDC trust policy pins access to this repo's `main` branch and the `infra-ops` environment — dispatch from `main` (the default).
+- An `apply` that recreates the runner needs a **fresh registration token** in SSM (they expire ~1 h). Either put one there manually (Step 2) before running, or store a PAT with `repo` scope as the Actions secret **`GH_PAT_RUNNER_ADMIN`** — the workflow then refreshes the token automatically before applying.
+- `destroy` auto-deletes the `/ai-lab/app-image/*` SSM parameters; remove the stale **Offline** runner entry in GitHub → Settings → Actions → Runners at your leisure.
+- The role is lab-grade (`AdministratorAccess`, but assumable only by this repo's workflows via short-lived OIDC tokens). For a tighter setup, replace the AWS-managed policy in `infra/github_oidc/` with a scoped one.
 
 ## Cost sanity (us-east-1, free tier / low-cost)
 
