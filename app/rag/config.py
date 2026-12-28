@@ -25,6 +25,7 @@ class Settings:
     # Webhooks / API auth
     chatbot_webhook_secret: str = os.getenv("CHATBOT_WEBHOOK_SECRET", "")
     teams_webhook_secret: str = os.getenv("TEAMS_WEBHOOK_SECRET", "")
+    cors_origins: str = os.getenv("CORS_ORIGINS", "")
 
     # Uploads
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "10"))
