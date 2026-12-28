@@ -10,18 +10,11 @@ terraform apply (laptop) → runner EC2 boots → runner registers on GitHub
                                   GHA workflows can now run on the runner
 ```
 
-Until the runner appears as **Idle** in GitHub → Settings → Actions → Runners, CI and Deploy runs stay queued — that's exactly what you're seeing.
+Until the runner appears as **Idle** in GitHub → Settings → Actions → Runners, **App Deploy** runs stay queued (CI runs on `ubuntu-latest` and does not need the self-hosted runner).
 
-## ⚠️ Branch rule — never push directly to `main`
+## Branch & Security Rules
 
-All changes to this repo, including this runbook, must flow through a **pull request**. Do not push commits directly to `main`.
-
-1. Create a feature branch from `main` (e.g. `task/<description>`).
-2. Commit your changes on that branch.
-3. Push the branch to `origin`.
-4. Open a PR against `main` and get it reviewed/merged.
-
-This keeps `main` clean, reviewable, and protected from accidental direct pushes (see `CONTRIBUTING.md`).
+See [CONTRIBUTING.md](../CONTRIBUTING.md) — **never push directly to `main`**, and never commit AWS account IDs, profile names, tokens, or secrets.
 
 ## Prerequisites
 
@@ -95,11 +88,11 @@ First boot takes a few minutes (`yum update`, Docker, runner download). Confirm:
 
 GitHub → Settings → Actions → Runners → `ai-lab-github-runner` shows **Idle**.
 
-Only then will queued CI/Deploy runs start executing.
+Only then will queued **App Deploy** runs start executing.
 
 ## Step 6 — App image: nothing to build manually
 
-The Deploy workflow builds the image itself, on the runner — the **airgap pipeline** (no container registry, no stored credentials):
+The **App Deploy** workflow (`app-deploy.yml`) builds the image itself, on the runner — the **airgap pipeline** (no container registry, no stored credentials):
 
 ```
 runner: docker build → docker save tar → upload to documents bucket (images/ prefix)
@@ -111,7 +104,7 @@ runner: waits for the imported marker → applies manifests → rollout restart
 
 - The `images/*` tars auto-expire from the bucket after 7 days (only the newest is ever needed).
 - Pods reference `docker.io/library/ai-lab-app:latest` with `imagePullPolicy: Never` — the cluster never pulls from a registry.
-- Redeploy the app at any time (infra up): GitHub → Actions → **Deploy → Run workflow** (`workflow_dispatch`). ~2–4 min with warm docker layer cache; the first build after a teardown takes ~10–20 min on the t3.micro.
+- Redeploy the app at any time (infra up): GitHub → Actions → **App Deploy → Run workflow** (`workflow_dispatch`, gated by `infra-ops`). ~2–4 min with warm docker layer cache; the first build after a teardown takes ~10–20 min on the t3.micro.
 
 ## Step 7 — GitHub repo secrets
 
@@ -126,11 +119,11 @@ Settings → Secrets and variables → Actions:
 | `RAG_MODEL` | No | defaults to `gpt-4o-mini` |
 | `EMBED_MODEL` | No | defaults to `text-embedding-3-small` |
 
-## Step 8 — Merge a PR to `main` to deploy
+## Step 8 — Deploy the app manually
 
-CI (tests) and Deploy both run on the self-hosted runner, triggered when a PR merges into `main`:
+CI (`ci.yml`) runs on `ubuntu-latest` on every PR and push to `main`. **App Deploy** (`app-deploy.yml`) runs **only** when triggered manually (Actions → **App Deploy → Run workflow**, gated by the `infra-ops` environment):
 
-- **Deploy workflow**: fetches kubeconfig from SSM `/ai-lab/k3s/kubeconfig`, creates ConfigMap `rag-config` from SSM bucket/queue params, creates Secrets `rag-secrets` and `app-secrets` from GitHub secrets, builds and stages the app image (airgap pipeline, see Step 6), applies k8s manifests (`pvc.yaml`, `deployment.yaml`, `service.yaml`), restarts the rollout and waits for it.
+- **App Deploy workflow**: fetches kubeconfig from SSM `/ai-lab/k3s/kubeconfig`, creates ConfigMap `rag-config` from SSM bucket/queue params, creates Secrets `rag-secrets` and `app-secrets` from GitHub secrets, builds and stages the app image (airgap pipeline, see Step 6), applies k8s manifests (`pvc.yaml`, `deployment.yaml`, `service.yaml`), restarts the rollout and waits for it.
 - **Result**: app pod runs on the k8s node; Chroma (embedded library) + SQLite registry live on PVC `rag-data` mounted at `/data`; S3 bucket is the durable source of truth.
 
 ## Step 9 — Recovery after node rebuild
@@ -145,7 +138,7 @@ curl -X POST <APP_URL>/documents/rescan   # rebuilds Chroma index from S3
 
 ### Re-run a deploy with the infra still up
 
-Nothing to tear down: GitHub → Actions → **Deploy → Run workflow**. Rebuilds the image, re-imports it on the node, rolls the pods (~2–4 min warm, ~10–20 min if the runner's docker cache was wiped).
+Nothing to tear down: GitHub → Actions → **App Deploy → Run workflow**. Rebuilds the image, re-imports it on the node, rolls the pods (~2–4 min warm, ~10–20 min if the runner's docker cache was wiped).
 
 ### Full infrastructure teardown
 
@@ -175,7 +168,7 @@ What survives the destroy (not Terraform-managed):
 | **Terraform state backend** (S3 + DynamoDB, `infra/backend/`) | **Keep it** — it's what makes redeploy fast. Cost while idle ≈ pennies. For true ground-zero: `cd infra/backend && terraform destroy`, then redo Step 1 + `terraform init -migrate-state` on the next deploy. |
 | GitHub runner registrations | The old runner lingers as **Offline**: GitHub → Settings → Actions → Runners → remove it. |
 
-While the infra is down, every push to `main` queues CI/Deploy jobs that wait forever (no runner). Cancel them from the Actions tab or let them sit — they run once a runner is back.
+While the infra is down, CI still passes on `ubuntu-latest`. Avoid triggering **App Deploy** until the runner is back online.
 
 ## Redeploy after teardown
 
@@ -194,7 +187,7 @@ terraform apply
 # 3. Wait for the runner: GitHub → Settings → Actions → Runners → Idle
 #    (first boot: yum update, Docker, swap, python3.11, runner install — a few minutes)
 
-# 4. Deploy: merge a PR to main, or Actions → Deploy → Run workflow
+# 4. Deploy: Actions → App Deploy → Run workflow (manual, gated by infra-ops)
 ```
 
 Everything else self-heals on redeploy: the k8s node publishes a fresh kubeconfig, the runner picks up jobs, and the first Deploy builds + stages + imports the app image end-to-end (see Step 6 — expect ~10–20 min for that first build).
@@ -218,7 +211,7 @@ Copy the `role_arn` output, then in GitHub → Settings → Secrets and variable
 |---|---|
 | `AWS_INFRA_ROLE_ARN` | the `role_arn` output above |
 
-Optional but recommended gate for the destructive actions: GitHub → Settings → **Environments** → `infra-ops` → add **required reviewers** and restrict **deployment branches** to `main`. The workflow's apply/destroy jobs run in that environment, so they wait for a human approval before executing (`plan` always runs freely).
+Required gate: GitHub → Settings → **Environments** → `infra-ops` → add **required reviewers** and restrict **deployment branches** to `main`. All jobs in `infra.yml` (both `plan` and `apply`/`destroy`) and `app-deploy.yml` run in that environment, so every execution waits for human approval. When `apply` or `destroy` is selected, `plan` runs first so you can review the exact changes before approving execution.
 
 ### Using it
 

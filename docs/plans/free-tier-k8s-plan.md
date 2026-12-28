@@ -100,7 +100,7 @@ App deployment stays as YAML (`infra/k8s/`) — alternatives considered: Terrafo
 ## 7. GitHub Actions design (self-hosted runner)
 
 - `.github/workflows/ci.yml` — on push/PR; runs on the self-hosted runner (`runs-on: self-hosted`); steps: checkout, setup Python, install deps, run tests/lint.
-- `.github/workflows/deploy.yml` — on push to main / manual; needs the k8s kubeconfig (fetched via `aws ssm get-parameter --with-decryption`); steps: setup kubectl, `kubectl apply -f infra/k8s/`, `kubectl rollout status deployment/app`.
+- `.github/workflows/app-deploy.yml` — manual (`workflow_dispatch`); needs the k8s kubeconfig (fetched via `aws ssm get-parameter --with-decryption`); steps: setup kubectl, `kubectl apply -f infra/k8s/`, `kubectl rollout status deployment/app`.
 - Runner must be registered with labels (e.g., `self-hosted`, `linux`) so it picks up workflow jobs.
 
 ## 8. Phases
@@ -108,7 +108,7 @@ App deployment stays as YAML (`infra/k8s/`) — alternatives considered: Terrafo
 - **Phase 0 – Foundations:** repo layout (`.github/workflows/`, `infra/`), Terraform backend (S3 + DynamoDB) or local state for the first run, `terraform init/validate`.
 - **Phase 1 – Network & compute:** VPC, subnets, SGs; k8s node EC2 (k3s via user_data); runner EC2 (GitHub Actions runner via user_data, token from Secrets Manager/SSM); outputs (public IPs).
 - **Phase 2 – Kubernetes app:** YAML for Deployment/Service/ConfigMap/Secret under `infra/k8s/`; publish kubeconfig to SSM Parameter; deploy once (manually or via workflow).
-- **Phase 3 – CI/CD:** ci.yml + deploy.yml on the self-hosted runner; verify webhook endpoints with test payloads (correct secret → 200, wrong secret → 401/403).
+- **Phase 3 – CI/CD:** ci.yml (ubuntu-latest) + app-deploy.yml (manual); verify webhook endpoints with test payloads (correct secret → 200, wrong secret → 401/403).
 - **Phase 4 – Harden:** TLS (Caddy / ALB + ACM) if public HTTPS is needed; swap t3.micro → t3.small for the k8s node if RAM-bound; observability (metrics/logging); consider single-instance reuse as a cost optimization.
 
 ## 9. Validation checklist
