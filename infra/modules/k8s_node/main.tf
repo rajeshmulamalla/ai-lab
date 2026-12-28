@@ -70,15 +70,51 @@ resource "aws_iam_role_policy" "k8s_node_put_parameter" {
   })
 }
 
+# Airgap image pipeline: the node reads the S3 key of the newest app-image
+# tar from SSM, downloads it from the documents bucket (images/ prefix) and
+# publishes the imported marker back to SSM.
+#
+# The bucket name is computed locally ("<base>-<account_id>") rather than
+# passed in from the s3_documents module: that module already depends on this
+# one (it attaches policies to this node's IAM role), so a reverse reference
+# would be a circular dependency. Keep in sync with modules/s3_documents.
+resource "aws_iam_role_policy" "k8s_node_app_image" {
+  name = "ai-lab-k8s-node-app-image"
+  role = aws_iam_role.k8s_node.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/ai-lab/app-image/latest"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:PutParameter"
+        Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/ai-lab/app-image/imported"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "arn:aws:s3:::ai-lab-documents-${data.aws_caller_identity.current.account_id}/images/*"
+      },
+    ]
+  })
+}
+
 resource "aws_iam_instance_profile" "k8s_node" {
   name = "ai-lab-k8s-node-profile"
   role = aws_iam_role.k8s_node.name
 }
 
 locals {
+  documents_bucket = "ai-lab-documents-${data.aws_caller_identity.current.account_id}"
+
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
-    region         = var.region
-    kubeconfig_ssm = var.kubeconfig_ssm
+    region           = var.region
+    kubeconfig_ssm   = var.kubeconfig_ssm
+    documents_bucket = local.documents_bucket
   })
 }
 
@@ -92,7 +128,14 @@ resource "aws_instance" "k8s_node" {
   # Bootstrap scripts only run on first boot, so user_data changes must
   # replace the instance for them to take effect.
   user_data_replace_on_change = true
-  key_name               = var.ssh_key_name
+  key_name                    = var.ssh_key_name
+
+  # Root volume must be large enough for k3s + the imported app-image tar
+  # (~1 GB) plus the image (~1 GB) in containerd.
+  root_block_device {
+    volume_size = 20
+    volume_type = "gp3"
+  }
 
   tags = {
     Name = "ai-lab-k8s-node"

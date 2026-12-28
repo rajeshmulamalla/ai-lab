@@ -71,6 +71,24 @@ resource "aws_s3_bucket_versioning" "documents" {
   }
 }
 
+# Airgap deploy pipeline: the runner stages each app-image tar under images/.
+# Only the newest one is ever needed (the k8s node imports it and keeps its own
+# copy in containerd), so expire old tars quickly to keep the bucket small.
+resource "aws_s3_bucket_lifecycle_configuration" "documents" {
+  bucket = aws_s3_bucket.documents.id
+
+  rule {
+    id     = "expire-image-tars"
+    status = "Enabled"
+    filter {
+      prefix = "images/"
+    }
+    expiration {
+      days = 7
+    }
+  }
+}
+
 # ---------------------------------------------------------------------------
 # SQS queue (S3 ObjectCreated events) + dead-letter queue
 # ---------------------------------------------------------------------------

@@ -5,7 +5,8 @@ set -e
 yum update -y
 yum install -y git docker aws-cli python3.11 python3.11-pip
 usermod -aG docker ec2-user
-# Docker daemon is needed by the Deploy workflow (image build/push)
+# Docker daemon is needed by the Deploy workflow (builds the app image and
+# stages the tar on S3 for the k8s node — no registry is involved)
 systemctl enable --now docker
 
 # Install GitHub Actions self-hosted runner
