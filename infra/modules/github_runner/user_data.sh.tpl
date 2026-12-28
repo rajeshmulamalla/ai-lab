@@ -1,6 +1,18 @@
 #!/bin/bash
 set -e
 
+# 2 GB swap file: the Deploy workflow builds the app image with docker
+# (chromadb's dependency tree peaks well above the 1 GB of a t3.micro) —
+# without swap the kernel OOM-killer kills the runner mid-build and GitHub
+# marks it offline. Same setup as the k8s node module.
+if ! swapon --show | grep -q /swapfile; then
+  dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 # System packages (aws-cli: not preinstalled on Amazon Linux 2023)
 yum update -y
 yum install -y git docker aws-cli python3.11 python3.11-pip
