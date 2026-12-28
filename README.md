@@ -41,6 +41,7 @@ app/
 ├── main.py               # FastAPI webhooks + /ask, /files/upload, /documents endpoints
 ├── rag/                  # Agents (ingest + query), Chroma store, parsers, SQS worker
 └── tests/                # Offline unit tests (mocked LLM/embeddings/S3)
+frontend/                 # React + Vite chatbot UI (/ask with inline citations)
 docs/                     # Runbook, walkthrough, and architecture plans
 ```
 

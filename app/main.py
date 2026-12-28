@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
 from rag import s3, worker
 from rag.config import ALLOWED_EXTENSIONS, settings
@@ -89,6 +90,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ai-lab request receiver", lifespan=lifespan)
+
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Webhook-Secret"],
+    )
 
 
 @app.get("/healthz")

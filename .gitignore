@@ -22,3 +22,7 @@ __pycache__/
 
 # Kubernetes / secrets
 kubeconfig.yaml
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
