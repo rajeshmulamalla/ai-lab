@@ -95,6 +95,34 @@ resource "aws_iam_role_policy" "runner_get_parameters" {
   })
 }
 
+# Airgap image pipeline: the Deploy workflow runs on this runner and stages
+# the built app-image tar on S3 (images/ prefix of the documents bucket), then
+# points the SSM parameter /ai-lab/app-image/latest at the new key and waits
+# for the k8s node's imported marker.
+#
+# Bucket name computed locally — see the comment on the matching policy in
+# modules/k8s_node (avoiding a circular module dependency). Keep in sync with
+# modules/s3_documents.
+resource "aws_iam_role_policy" "runner_app_image" {
+  name = "ai-lab-runner-app-image"
+  role = aws_iam_role.runner.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter"]
+        Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/ai-lab/app-image/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "arn:aws:s3:::ai-lab-documents-${data.aws_caller_identity.current.account_id}/images/*"
+      },
+    ]
+  })
+}
+
 locals {
   runner_dir = "/home/ec2-user/actions-runner"
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
@@ -117,7 +145,14 @@ resource "aws_instance" "runner" {
   # Bootstrap scripts only run on first boot, so user_data changes must
   # replace the instance for them to take effect.
   user_data_replace_on_change = true
-  key_name               = var.ssh_key_name
+  key_name                    = var.ssh_key_name
+
+  # Root volume must hold the docker build cache + the docker-save tar of the
+  # app image (~1 GB each) while the Deploy workflow stages it to S3.
+  root_block_device {
+    volume_size = 20
+    volume_type = "gp3"
+  }
 
   tags = {
     Name = "ai-lab-github-runner"
