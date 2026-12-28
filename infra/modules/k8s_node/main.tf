@@ -18,6 +18,11 @@ variable "ssh_key_name" {
   type    = string
   default = null
 }
+variable "documents_bucket_base" {
+  description = "Base S3 bucket name for documents (suffixed with AWS account ID); must match modules/s3_documents"
+  type        = string
+  default     = "ai-lab-documents"
+}
 
 # Amazon Linux 2023 is required: current k3s versions (v1.31+) require
 # cgroup v2 for kubelet; Amazon Linux 2 boots with cgroup v1 and kubelet
@@ -65,7 +70,7 @@ resource "aws_iam_role_policy" "k8s_node_put_parameter" {
     Statement = [{
       Effect   = "Allow"
       Action   = "ssm:PutParameter"
-      Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.kubeconfig_ssm}"
+      Resource = "${local.ssm_arn_prefix}${var.kubeconfig_ssm}"
     }]
   })
 }
@@ -87,17 +92,17 @@ resource "aws_iam_role_policy" "k8s_node_app_image" {
       {
         Effect   = "Allow"
         Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/ai-lab/app-image/latest"
+        Resource = "${local.ssm_arn_prefix}/ai-lab/app-image/latest"
       },
       {
         Effect   = "Allow"
         Action   = "ssm:PutParameter"
-        Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/ai-lab/app-image/imported"
+        Resource = "${local.ssm_arn_prefix}/ai-lab/app-image/imported"
       },
       {
         Effect   = "Allow"
         Action   = "s3:GetObject"
-        Resource = "arn:aws:s3:::ai-lab-documents-${data.aws_caller_identity.current.account_id}/images/*"
+        Resource = "arn:aws:s3:::${local.documents_bucket}/images/*"
       },
     ]
   })
@@ -109,7 +114,9 @@ resource "aws_iam_instance_profile" "k8s_node" {
 }
 
 locals {
-  documents_bucket = "ai-lab-documents-${data.aws_caller_identity.current.account_id}"
+  account_id       = data.aws_caller_identity.current.account_id
+  ssm_arn_prefix   = "arn:aws:ssm:${var.region}:${local.account_id}:parameter"
+  documents_bucket = "${var.documents_bucket_base}-${local.account_id}"
 
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
     region           = var.region

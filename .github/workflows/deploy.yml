@@ -5,6 +5,17 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: ai-lab
+  IMAGE_REF: docker.io/library/ai-lab-app:latest
+
 jobs:
   deploy:
     runs-on: self-hosted
@@ -16,33 +27,45 @@ jobs:
           # the job token can fail with "couldn't find remote ref <sha>"
           fetch-depth: 0
 
-      - name: Get k3s kubeconfig
+      - name: Load cluster & RAG config from SSM
         run: |
+          KUBECONFIG_PATH="${RUNNER_TEMP}/kubeconfig.yaml"
           aws ssm get-parameter \
             --name /ai-lab/k3s/kubeconfig \
             --with-decryption \
             --query "Parameter.Value" \
-            --output text > kubeconfig.yaml
+            --output text > "$KUBECONFIG_PATH"
+          chmod 600 "$KUBECONFIG_PATH"
+          DOCS_BUCKET=$(aws ssm get-parameter --name /ai-lab/rag/bucket --query Parameter.Value --output text)
+          QUEUE_URL=$(aws ssm get-parameter --name /ai-lab/rag/queue-url --query Parameter.Value --output text)
+          {
+            echo "KUBECONFIG=${KUBECONFIG_PATH}"
+            echo "DOCS_BUCKET=${DOCS_BUCKET}"
+            echo "QUEUE_URL=${QUEUE_URL}"
+            echo "IMAGE_KEY=images/app-${GITHUB_SHA}.tar"
+          } >> "$GITHUB_ENV"
 
-      - name: Set up kubectl
+      - name: Ensure kubectl is installed
         run: |
+          if command -v kubectl >/dev/null 2>&1; then
+            echo "kubectl already installed: $(command -v kubectl)"
+            exit 0
+          fi
           curl -sLO "https://dl.k8s.io/release/$(curl -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/
 
       - name: Create namespace
-        run: kubectl --kubeconfig kubeconfig.yaml apply -f infra/k8s/namespace.yaml
+        run: kubectl apply -f infra/k8s/namespace.yaml
 
       - name: Create RAG config from SSM (bucket + queue)
         run: |
-          DOCS_BUCKET=$(aws ssm get-parameter --name /ai-lab/rag/bucket --query Parameter.Value --output text)
-          QUEUE_URL=$(aws ssm get-parameter --name /ai-lab/rag/queue-url --query Parameter.Value --output text)
-          kubectl --kubeconfig kubeconfig.yaml create configmap rag-config \
-            --namespace ai-lab \
+          kubectl create configmap rag-config \
+            --namespace "${NAMESPACE}" \
             --from-literal=DOCUMENTS_BUCKET_NAME="${DOCS_BUCKET}" \
             --from-literal=DOCUMENTS_QUEUE_URL="${QUEUE_URL}" \
             --from-literal=DATA_DIR=/data \
-            --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
+            --dry-run=client -o yaml | kubectl apply -n "${NAMESPACE}" -f -
 
       - name: Create RAG secrets from GitHub secrets
         env:
@@ -51,24 +74,24 @@ jobs:
           RAG_MODEL: ${{ secrets.RAG_MODEL }}
           EMBED_MODEL: ${{ secrets.EMBED_MODEL }}
         run: |
-          kubectl --kubeconfig kubeconfig.yaml create secret generic rag-secrets \
-            --namespace ai-lab \
+          kubectl create secret generic rag-secrets \
+            --namespace "${NAMESPACE}" \
             --from-literal=OPENAI_API_KEY="${OPENAI_API_KEY:-}" \
             --from-literal=OPENAI_BASE_URL="${OPENAI_BASE_URL:-}" \
             --from-literal=RAG_MODEL="${RAG_MODEL:-}" \
             --from-literal=EMBED_MODEL="${EMBED_MODEL:-}" \
-            --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
+            --dry-run=client -o yaml | kubectl apply -n "${NAMESPACE}" -f -
 
       - name: Create app secret from GitHub secrets
         env:
           CHATBOT_WEBHOOK_SECRET: ${{ secrets.CHATBOT_WEBHOOK_SECRET }}
           TEAMS_WEBHOOK_SECRET: ${{ secrets.TEAMS_WEBHOOK_SECRET }}
         run: |
-          kubectl --kubeconfig kubeconfig.yaml create secret generic app-secrets \
-            --namespace ai-lab \
+          kubectl create secret generic app-secrets \
+            --namespace "${NAMESPACE}" \
             --from-literal=CHATBOT_WEBHOOK_SECRET="${CHATBOT_WEBHOOK_SECRET}" \
             --from-literal=TEAMS_WEBHOOK_SECRET="${TEAMS_WEBHOOK_SECRET}" \
-            --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
+            --dry-run=client -o yaml | kubectl apply -n "${NAMESPACE}" -f -
 
       # ---------------------------------------------------------------------
       # Airgap image pipeline (no container registry):
@@ -81,15 +104,13 @@ jobs:
       # ---------------------------------------------------------------------
       - name: Build and stage app image on S3
         run: |
-          DOCS_BUCKET=$(aws ssm get-parameter --name /ai-lab/rag/bucket --query Parameter.Value --output text)
-          IMAGE_KEY="images/app-${GITHUB_SHA}.tar"
           # Write the tar to $RUNNER_TEMP, NOT /tmp: on this runner /tmp is a
           # RAM-backed tmpfs capped at ~456 MB (half the memory), smaller than
           # the ~576 MB image tar — docker save there fails with "no space
           # left on device" (and without swap it OOM-kills the runner).
-          TARBALL="$RUNNER_TEMP/app-image.tar"
-          docker build -t docker.io/library/ai-lab-app:latest app/
-          docker save docker.io/library/ai-lab-app:latest -o "$TARBALL"
+          TARBALL="${RUNNER_TEMP}/app-image.tar"
+          docker build -t "${IMAGE_REF}" app/
+          docker save "${IMAGE_REF}" -o "$TARBALL"
           aws s3 cp "$TARBALL" "s3://${DOCS_BUCKET}/${IMAGE_KEY}"
           rm -f "$TARBALL"
           aws ssm put-parameter --name /ai-lab/app-image/latest \
@@ -97,7 +118,6 @@ jobs:
 
       - name: Wait for the k8s node to import the image
         run: |
-          IMAGE_KEY="images/app-${GITHUB_SHA}.tar"
           for i in $(seq 1 36); do
             IMPORTED=$(aws ssm get-parameter --name /ai-lab/app-image/imported \
               --query Parameter.Value --output text 2>/dev/null || true)
@@ -111,10 +131,14 @@ jobs:
           exit 1
 
       - name: Apply Kubernetes manifests
-        run: kubectl --kubeconfig kubeconfig.yaml apply -f infra/k8s/pvc.yaml -f infra/k8s/deployment.yaml -f infra/k8s/service.yaml
+        run: kubectl apply -f infra/k8s/pvc.yaml -f infra/k8s/deployment.yaml -f infra/k8s/service.yaml
 
       - name: Restart rollout (pick up the newly imported local image)
-        run: kubectl --kubeconfig kubeconfig.yaml rollout restart deployment/app -n ai-lab
+        run: kubectl rollout restart deployment/app -n "${NAMESPACE}"
 
       - name: Wait for rollout
-        run: kubectl --kubeconfig kubeconfig.yaml rollout status deployment/app -n ai-lab --timeout=300s
+        run: kubectl rollout status deployment/app -n "${NAMESPACE}" --timeout=300s
+
+      - name: Remove temporary kubeconfig
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/kubeconfig.yaml"
