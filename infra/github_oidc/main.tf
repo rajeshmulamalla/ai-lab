@@ -55,6 +55,12 @@ variable "infra_environment" {
 
 provider "aws" {
   region = var.region
+  default_tags {
+    tags = {
+      Project   = "ai-lab"
+      ManagedBy = "terraform"
+    }
+  }
 }
 
 resource "aws_iam_openid_connect_provider" "github" {

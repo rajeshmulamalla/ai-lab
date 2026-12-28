@@ -1,0 +1,81 @@
+name: Terraform setup (OIDC + S3 backend)
+description: Resolve AWS OIDC role ARN, authenticate, install Terraform, inject S3 backend, and run terraform init.
+
+inputs:
+  role_arn_var:
+    description: Role ARN from repository Actions variables
+    required: false
+    default: ""
+  role_arn_secret:
+    description: Fallback role ARN from repository Actions secrets
+    required: false
+    default: ""
+  aws_region:
+    description: AWS region
+    required: false
+    default: us-east-1
+  terraform_version:
+    description: Terraform version to install
+    required: false
+    default: "1.5.7"
+  working_directory:
+    description: Path to Terraform root module
+    required: false
+    default: infra
+
+runs:
+  using: composite
+  steps:
+    # Resolve the OIDC role ARN from repo Actions VARIABLES, falling back to a
+    # same-named SECRET. Fail explicitly if neither is set. Strip whitespace so
+    # trailing newlines from copy/paste do not break the ARN.
+    - name: Resolve AWS role ARN
+      id: role
+      shell: bash
+      env:
+        ROLE_ARN_VAR: ${{ inputs.role_arn_var }}
+        ROLE_ARN_SECRET: ${{ inputs.role_arn_secret }}
+      run: |
+        ARN="${ROLE_ARN_VAR:-$ROLE_ARN_SECRET}"
+        ARN="$(printf '%s' "$ARN" | tr -d '[:space:]')"
+        if [ -z "$ARN" ]; then
+          echo "::error::AWS_INFRA_ROLE_ARN not found. GitHub -> Settings -> Secrets and variables -> Actions -> Variables tab -> New repository variable: AWS_INFRA_ROLE_ARN = <role_arn output from infra/github_oidc terraform apply>"
+          exit 1
+        fi
+        echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ steps.role.outputs.arn }}
+        aws-region: ${{ inputs.aws_region }}
+
+    - uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ inputs.terraform_version }}
+
+    # infra/main.tf keeps its backend block commented (no account IDs in git).
+    # Inject the S3 backend here with the account ID computed at runtime.
+    - name: Inject S3 backend
+      shell: bash
+      env:
+        AWS_REGION: ${{ inputs.aws_region }}
+        TF_DIR: ${{ inputs.working_directory }}
+      run: |
+        ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+        cat > "${TF_DIR}/_ci_backend.tf" <<EOF
+        terraform {
+          backend "s3" {
+            bucket         = "ai-lab-terraform-state-${ACCOUNT}"
+            key            = "ai-lab/main.tfstate"
+            region         = "${AWS_REGION}"
+            dynamodb_table = "ai-lab-terraform-locks"
+            encrypt        = true
+          }
+        }
+        EOF
+
+    - name: terraform init
+      shell: bash
+      env:
+        TF_DIR: ${{ inputs.working_directory }}
+      run: terraform -chdir="${TF_DIR}" init -input=false
