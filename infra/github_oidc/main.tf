@@ -47,6 +47,22 @@ variable "github_repo" {
   default     = "ai-lab"
 }
 
+# GitHub embeds immutable numeric ids in the OIDC `sub` claim
+# (repo:<owner>@<owner_id>/<repo>@<repo_id>:...) — that is the form the
+# issued tokens actually carry (verified via CloudTrail). Both ids are
+# public data: api.github.com/users/<owner> / api.github.com/repos/<owner>/<repo>
+variable "github_owner_id" {
+  description = "Numeric GitHub owner id, part of the OIDC sub claim"
+  type        = string
+  default     = "371555921"
+}
+
+variable "github_repo_id" {
+  description = "Numeric GitHub repository id, part of the OIDC sub claim"
+  type        = string
+  default     = "1504746967"
+}
+
 variable "infra_environment" {
   description = "GitHub environment used by the Infra workflow's apply/destroy jobs (configure its protection rules in GitHub Settings -> Environments)"
   type        = string
@@ -55,6 +71,14 @@ variable "infra_environment" {
 
 provider "aws" {
   region = var.region
+}
+
+locals {
+  # Both sub claim shapes: GitHub now issues id-bearing subjects
+  # (repo:<owner>@<id>/<repo>@<id>:...); the legacy id-less forms are kept
+  # too — harmless, and they cover either format appearing.
+  repo_sub        = "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}"
+  repo_sub_legacy = "repo:${var.github_owner}/${var.github_repo}"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -89,8 +113,10 @@ data "aws_iam_policy_document" "trust" {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_owner}/${var.github_repo}:ref:refs/heads/main",
-        "repo:${var.github_owner}/${var.github_repo}:environment:${var.infra_environment}",
+        "${local.repo_sub}:ref:refs/heads/main",
+        "${local.repo_sub}:environment:${var.infra_environment}",
+        "${local.repo_sub_legacy}:ref:refs/heads/main",
+        "${local.repo_sub_legacy}:environment:${var.infra_environment}",
       ]
     }
   }
