@@ -63,15 +63,29 @@ class Store:
             self._db.commit()
 
     def get_document(self, doc_id: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
         return dict(row) if row is not None else None
 
     def get_document_by_key(self, s3_key: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM documents WHERE s3_key = ?", (s3_key,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT * FROM documents WHERE s3_key = ?", (s3_key,)).fetchone()
         return dict(row) if row is not None else None
 
+    def get_or_create_document(self, s3_key: str, filename: str | None = None,
+                               status: str = "queued") -> tuple[str, bool]:
+        """Return (doc_id, created) for an S3 key, creating the registry row if absent."""
+        existing = self.get_document_by_key(s3_key)
+        if existing is not None:
+            return existing["doc_id"], False
+        doc_id = new_doc_id()
+        resolved_name = filename or s3_key.rsplit("/", 1)[-1]
+        self.create_document(doc_id, s3_key, resolved_name, status=status)
+        return doc_id, True
+
     def list_documents(self) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
         return [dict(r) for r in rows]
 
     def set_status(self, doc_id: str, status: str, error: str | None = None, chunk_count: int | None = None) -> None:
@@ -88,6 +102,10 @@ class Store:
                     (status, error, now, doc_id),
                 )
             self._db.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
 
     # ------------------------------------------------------------------
     # Chroma vector collection
@@ -111,7 +129,7 @@ class Store:
         return len(ids)
 
     def delete_document_chunks(self, doc_id: str) -> int:
-        ids = self._col.get(where={"doc_id": doc_id})["ids"]
+        ids = self.document_chunk_ids(doc_id)
         if ids:
             self._col.delete(ids=ids)
         return len(ids)
@@ -149,4 +167,6 @@ def get_store() -> Store:
 def reset_store(data_dir: Path | str | None = None) -> None:
     """Force a fresh store (tests). Passing data_dir installs one immediately."""
     global _store
+    if _store is not None:
+        _store.close()
     _store = Store(data_dir) if data_dir is not None else None

@@ -60,8 +60,8 @@ def chunk_text(text: str, target_words: int | None = None, overlap_words: int | 
     Word-based windows approximate ~500-word / ~700-token chunks, which work
     well with text-embedding-3-small and leave plenty of context headroom.
     """
-    target = target_words or settings.chunk_target_words
-    overlap = overlap_words or settings.chunk_overlap_words
+    target = settings.chunk_target_words if target_words is None else target_words
+    overlap = settings.chunk_overlap_words if overlap_words is None else overlap_words
     words = text.split()
     if not words:
         return []

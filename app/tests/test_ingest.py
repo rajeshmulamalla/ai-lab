@@ -84,3 +84,34 @@ def test_ingest_unsupported_extension_fails_cleanly(monkeypatch, fake_provider):
 
     assert result["status"] == "failed"
     assert "no parser" in result["error"]
+
+
+def test_reingest_preserves_old_chunks_when_embed_fails(monkeypatch, fake_provider):
+    provider = fake_provider()
+    monkeypatch.setattr(ingest_agent.s3, "download_bytes", lambda key: b"hello world")
+    store = get_store()
+    store.create_document("d6", "raw/d6/notes.txt", "notes.txt", status="queued")
+
+    first = ingest_agent.ingest_document("d6", "raw/d6/notes.txt", "notes.txt", mode="deterministic")
+    assert first["status"] == "ready"
+    old_ids = store.document_chunk_ids("d6")
+    assert old_ids
+
+    def boom(texts):
+        raise RuntimeError("embed API down")
+
+    provider.embed = boom
+    second = ingest_agent.ingest_document("d6", "raw/d6/notes.txt", "notes.txt", mode="deterministic")
+    assert second["status"] == "failed"
+    assert store.document_chunk_ids("d6") == old_ids
+
+
+def test_deterministic_ingest_rejects_empty_text(monkeypatch, fake_provider):
+    fake_provider()
+    monkeypatch.setattr(ingest_agent.s3, "download_bytes", lambda key: b"   \n\t  ")
+    store = get_store()
+    store.create_document("d7", "raw/d7/empty.txt", "empty.txt", status="queued")
+
+    result = ingest_agent.ingest_document("d7", "raw/d7/empty.txt", "empty.txt", mode="deterministic")
+    assert result["status"] == "failed"
+    assert "no extractable text" in result["error"]

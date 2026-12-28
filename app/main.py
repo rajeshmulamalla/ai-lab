@@ -1,11 +1,11 @@
 import asyncio
 import hmac
+import json
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 
 from rag import s3, worker
 from rag.config import ALLOWED_EXTENSIONS, settings
@@ -15,9 +15,6 @@ from rag.store import get_store, new_doc_id
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ai-lab")
-
-CHATBOT_WEBHOOK_SECRET = os.getenv("CHATBOT_WEBHOOK_SECRET", "")
-TEAMS_WEBHOOK_SECRET = os.getenv("TEAMS_WEBHOOK_SECRET", "")
 
 
 def _validate_secret(expected: str, provided: str | None) -> None:
@@ -29,14 +26,14 @@ def _validate_secret(expected: str, provided: str | None) -> None:
 
 
 def _validate_any_secret(provided: str | None) -> bool:
-    for secret in (CHATBOT_WEBHOOK_SECRET, TEAMS_WEBHOOK_SECRET):
+    for secret in (settings.chatbot_webhook_secret, settings.teams_webhook_secret):
         if secret and provided and hmac.compare_digest(secret, provided):
             return True
     return False
 
 
-def _require_api_secret(provided: str | None) -> None:
-    if not _validate_any_secret(provided):
+def _require_api_secret(x_webhook_secret: str | None = Header(default=None)) -> None:
+    if not _validate_any_secret(x_webhook_secret):
         raise HTTPException(status_code=401, detail="Invalid webhook secret")
 
 
@@ -48,6 +45,13 @@ def _extract_question(body) -> str | None:
     return None
 
 
+async def _parse_json_body(request: Request):
+    try:
+        return await request.json()
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+
+
 async def _safe_ingest(doc_id: str, s3_key: str, filename: str) -> None:
     try:
         result = await asyncio.to_thread(ingest_document, doc_id, s3_key, filename)
@@ -56,8 +60,17 @@ async def _safe_ingest(doc_id: str, s3_key: str, filename: str) -> None:
         logger.exception("ingestion task failed for %s", doc_id)
 
 
+def _schedule_ingest(app: FastAPI, doc_id: str, s3_key: str, filename: str) -> None:
+    tasks: set[asyncio.Task] = getattr(app.state, "ingest_tasks", set())
+    app.state.ingest_tasks = tasks
+    task = asyncio.create_task(_safe_ingest(doc_id, s3_key, filename))
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.ingest_tasks = set()
     worker_task = None
     if settings.sqs_queue_url:
         logger.info("starting SQS ingestion worker (queue=%s)", settings.sqs_queue_url)
@@ -67,6 +80,12 @@ async def lifespan(app: FastAPI):
     yield
     if worker_task:
         worker_task.cancel()
+        await asyncio.gather(worker_task, return_exceptions=True)
+    pending = list(app.state.ingest_tasks)
+    if pending:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 app = FastAPI(title="ai-lab request receiver", lifespan=lifespan)
@@ -79,7 +98,7 @@ async def healthz():
 
 async def _handle_chat(source_secret: str, source: str, request: Request, x_webhook_secret: str | None):
     _validate_secret(source_secret, x_webhook_secret)
-    body = await request.json()
+    body = await _parse_json_body(request)
     question = _extract_question(body)
     if question:
         if not settings.llm_enabled:
@@ -91,20 +110,19 @@ async def _handle_chat(source_secret: str, source: str, request: Request, x_webh
 
 @app.post("/webhook/chatbot")
 async def chatbot_webhook(request: Request, x_webhook_secret: str = Header(default=None)):
-    return await _handle_chat(CHATBOT_WEBHOOK_SECRET, "chatbot", request, x_webhook_secret)
+    return await _handle_chat(settings.chatbot_webhook_secret, "chatbot", request, x_webhook_secret)
 
 
 @app.post("/webhook/teams")
 async def teams_webhook(request: Request, x_webhook_secret: str = Header(default=None)):
-    return await _handle_chat(TEAMS_WEBHOOK_SECRET, "teams", request, x_webhook_secret)
+    return await _handle_chat(settings.teams_webhook_secret, "teams", request, x_webhook_secret)
 
 
-@app.post("/ask")
-async def ask(request: Request, x_webhook_secret: str = Header(default=None)):
-    _require_api_secret(x_webhook_secret)
+@app.post("/ask", dependencies=[Depends(_require_api_secret)])
+async def ask(request: Request):
     if not settings.llm_enabled:
         raise HTTPException(status_code=503, detail="RAG is disabled (OPENAI_API_KEY not set)")
-    body = await request.json()
+    body = await _parse_json_body(request)
     question = _extract_question(body)
     if not question:
         raise HTTPException(status_code=400, detail="body must contain a non-empty 'question' or 'text' field")
@@ -112,9 +130,8 @@ async def ask(request: Request, x_webhook_secret: str = Header(default=None)):
     return {"answer": rag["answer"], "citations": rag["citations"]}
 
 
-@app.post("/files/upload")
-async def upload_file(file: UploadFile = File(...), x_webhook_secret: str = Header(default=None)):
-    _require_api_secret(x_webhook_secret)
+@app.post("/files/upload", dependencies=[Depends(_require_api_secret)])
+async def upload_file(file: UploadFile = File(...)):
     if not settings.documents_bucket:
         raise HTTPException(status_code=503, detail="S3 documents bucket not configured")
     filename = Path(file.filename or "upload").name
@@ -129,42 +146,38 @@ async def upload_file(file: UploadFile = File(...), x_webhook_secret: str = Head
     get_store().create_document(doc_id, s3_key, filename, status="queued")
     if not settings.sqs_queue_url:
         # No event queue (local dev): process in-process instead.
-        asyncio.create_task(_safe_ingest(doc_id, s3_key, filename))
+        _schedule_ingest(app, doc_id, s3_key, filename)
     return {"document_id": doc_id, "s3_key": s3_key, "status": "queued"}
 
 
-@app.get("/documents")
-async def list_documents(x_webhook_secret: str = Header(default=None)):
-    _require_api_secret(x_webhook_secret)
+@app.get("/documents", dependencies=[Depends(_require_api_secret)])
+async def list_documents():
     return {"documents": get_store().list_documents()}
 
 
-@app.get("/documents/{doc_id}")
-async def get_document(doc_id: str, x_webhook_secret: str = Header(default=None)):
-    _require_api_secret(x_webhook_secret)
+@app.get("/documents/{doc_id}", dependencies=[Depends(_require_api_secret)])
+async def get_document(doc_id: str):
     doc = get_store().get_document(doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="document not found")
     return doc
 
 
-@app.post("/documents/{doc_id}/reingest")
-async def reingest_document(doc_id: str, x_webhook_secret: str = Header(default=None)):
-    _require_api_secret(x_webhook_secret)
+@app.post("/documents/{doc_id}/reingest", dependencies=[Depends(_require_api_secret)])
+async def reingest_document(doc_id: str):
     if not settings.llm_enabled:
         raise HTTPException(status_code=503, detail="RAG is disabled (OPENAI_API_KEY not set)")
     doc = get_store().get_document(doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="document not found")
     get_store().set_status(doc_id, "queued", error=None)
-    asyncio.create_task(_safe_ingest(doc_id, doc["s3_key"], doc["filename"]))
+    _schedule_ingest(app, doc_id, doc["s3_key"], doc["filename"])
     return {"document_id": doc_id, "status": "queued"}
 
 
-@app.post("/documents/rescan")
-async def rescan_documents(x_webhook_secret: str = Header(default=None)):
+@app.post("/documents/rescan", dependencies=[Depends(_require_api_secret)])
+async def rescan_documents():
     """Re-ingest everything under raw/ — recovery path if the node/PVC was replaced."""
-    _require_api_secret(x_webhook_secret)
     if not settings.documents_bucket or not settings.llm_enabled:
         raise HTTPException(status_code=503, detail="RAG/S3 is not configured")
     keys = await asyncio.to_thread(s3.list_raw_objects)
@@ -172,12 +185,9 @@ async def rescan_documents(x_webhook_secret: str = Header(default=None)):
     enqueued = 0
     for key in keys:
         filename = key.rsplit("/", 1)[-1]
-        doc = store.get_document_by_key(key)
-        if doc is None:
-            doc_id = new_doc_id()
-            store.create_document(doc_id, key, filename, status="queued")
-        else:
-            doc_id = doc["doc_id"]
-        asyncio.create_task(_safe_ingest(doc_id, key, filename))
+        doc_id, created = store.get_or_create_document(key, filename, status="queued")
+        if not created:
+            store.set_status(doc_id, "queued", error=None)
+        _schedule_ingest(app, doc_id, key, filename)
         enqueued += 1
     return {"enqueued": enqueued}

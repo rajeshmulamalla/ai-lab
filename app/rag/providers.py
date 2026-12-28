@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from openai import OpenAI
 
@@ -18,6 +19,11 @@ from .config import settings
 class ChatResult:
     content: str | None
     tool_calls: list = field(default_factory=list)  # [{id, name, arguments}]
+
+
+class LLMProvider(Protocol):
+    def chat(self, messages: list, tools: list | None = None, model: str | None = None) -> ChatResult: ...
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
 class OpenAIProvider:
@@ -39,19 +45,27 @@ class OpenAIProvider:
         message = response.choices[0].message
         tool_calls = []
         for tc in message.tool_calls or []:
+            raw_args = tc.function.arguments or "{}"
+            try:
+                args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                args = {"__invalid_json__": raw_args}
             tool_calls.append({
                 "id": tc.id,
                 "name": tc.function.name,
-                "arguments": json.loads(tc.function.arguments or "{}"),
+                "arguments": args,
             })
         return ChatResult(content=message.content, tool_calls=tool_calls)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
         vectors: list[list[float]] = []
         for start in range(0, len(texts), settings.embed_batch_size):
             batch = texts[start:start + settings.embed_batch_size]
             response = self._client.embeddings.create(model=self.embed_model, input=batch)
-            vectors.extend(item.embedding for item in response.data)
+            items = sorted(response.data, key=lambda item: getattr(item, "index", 0))
+            vectors.extend(item.embedding for item in items)
         return vectors
 
 

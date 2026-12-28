@@ -11,17 +11,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import lru_cache
 from urllib.parse import unquote_plus
 
 import boto3
 
 from .config import settings
 from .ingest_agent import ingest_document
-from .store import get_store, new_doc_id
+from .store import get_store
 
 logger = logging.getLogger("rag.worker")
 
 
+@lru_cache(maxsize=1)
 def _sqs_client():
     return boto3.client("sqs", region_name=settings.aws_region)
 
@@ -36,14 +38,8 @@ def _process_s3_record(record: dict) -> bool:
         logger.warning("ignoring event for foreign bucket %s", bucket)
         return True
     filename = key.rsplit("/", 1)[-1]
-    store = get_store()
-    doc = store.get_document_by_key(key)
-    if doc is None:
-        # File was placed in S3 directly (bypassing the app); register it now.
-        doc_id = new_doc_id()
-        store.create_document(doc_id, key, filename, status="processing")
-    else:
-        doc_id = doc["doc_id"]
+    # File may have been placed in S3 directly (bypassing the app); register it if absent.
+    doc_id, _ = get_store().get_or_create_document(key, filename, status="processing")
     result = ingest_document(doc_id, key, filename)
     return result.get("status") == "ready"
 

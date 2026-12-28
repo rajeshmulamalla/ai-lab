@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .config import settings
+from .providers import LLMProvider
 
 logger = logging.getLogger("rag.agents")
 
@@ -39,14 +40,14 @@ class AgentResult:
         return len(self.tool_trace)
 
 
-def run_agent_loop(provider, system_prompt: str, user_message: str, tools: list[Tool],
+def run_agent_loop(provider: LLMProvider, system_prompt: str, user_message: str, tools: list[Tool],
                    max_iterations: int | None = None) -> AgentResult:
     """Run a chat-completions loop until the model stops calling tools.
 
     The model decides which tools to call and when to stop; every call is
     logged (cost/debug visibility) and traced.
     """
-    max_iterations = max_iterations or settings.max_iterations
+    max_iterations = settings.max_iterations if max_iterations is None else max_iterations
     registry = {t.name: t for t in tools}
     messages = [
         {"role": "system", "content": system_prompt},
@@ -66,23 +67,28 @@ def run_agent_loop(provider, system_prompt: str, user_message: str, tools: list[
                 {
                     "id": tc["id"],
                     "type": "function",
-                    "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])},
+                    "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"], default=str)},
                 }
                 for tc in result.tool_calls
             ],
         })
         for tc in result.tool_calls:
             tool = registry.get(tc["name"])
+            args = tc["arguments"]
             if tool is None:
                 payload = {"error": f"unknown tool: {tc['name']}"}
+            elif not isinstance(args, dict):
+                payload = {"error": f"invalid arguments for {tc['name']}: expected object"}
+            elif "__invalid_json__" in args:
+                payload = {"error": f"malformed JSON arguments for {tc['name']}: {args['__invalid_json__']}"}
             else:
                 try:
-                    payload = tool.fn(**tc["arguments"])
+                    payload = tool.fn(**args)
                 except Exception as exc:  # tool errors go back to the model
                     payload = {"error": str(exc)}
-            logger.info("tool call %s(%s) -> %s", tc["name"], tc["arguments"], str(payload)[:200])
-            trace.append({"name": tc["name"], "arguments": tc["arguments"], "result": payload})
-            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(payload)})
+            logger.info("tool call %s(%s) -> %s", tc["name"], args, str(payload)[:200])
+            trace.append({"name": tc["name"], "arguments": args, "result": payload})
+            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(payload, default=str)})
 
     logger.warning("agent hit the iteration cap (%d)", max_iterations)
     return AgentResult(content="", tool_trace=trace, finished=False)

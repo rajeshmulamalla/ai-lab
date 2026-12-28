@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 from urllib.parse import unquote_plus
 
 import boto3
@@ -12,6 +13,7 @@ from .config import settings
 logger = logging.getLogger("rag.s3")
 
 
+@lru_cache(maxsize=1)
 def _client():
     return boto3.client("s3", region_name=settings.aws_region)
 

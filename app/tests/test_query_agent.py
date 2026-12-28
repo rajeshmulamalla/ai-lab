@@ -57,3 +57,13 @@ def test_search_failure_returned_to_model(fake_provider):
     result = query_agent.answer_question("anything")
     assert result["answer"] == "I could not search the knowledge base."
     assert result["citations"] == []
+
+
+def test_malformed_json_tool_arguments_handled(fake_provider):
+    fake_provider([
+        {"name": "search_documents", "arguments": {"__invalid_json__": "{bad json"}},
+        "Sorry, let me stop here.",
+    ])
+    result = query_agent.answer_question("anything")
+    assert result["answer"] == "Sorry, let me stop here."
+    assert result["tool_calls"] == ["search_documents"]
