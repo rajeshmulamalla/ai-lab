@@ -22,6 +22,10 @@ class Settings:
     # Local persistence (Chroma + SQLite registry)
     data_dir: Path = Path(os.getenv("DATA_DIR", "./data"))
 
+    # Webhooks / API auth
+    chatbot_webhook_secret: str = os.getenv("CHATBOT_WEBHOOK_SECRET", "")
+    teams_webhook_secret: str = os.getenv("TEAMS_WEBHOOK_SECRET", "")
+
     # Uploads
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "10"))
 

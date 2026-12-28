@@ -13,9 +13,13 @@ import logging
 from . import parsers, providers, s3
 from .agents import Tool, run_agent_loop
 from .config import settings
+from .providers import LLMProvider
 from .store import get_store
 
 logger = logging.getLogger("rag.ingest")
+
+MIN_CHUNK_WORDS = 50
+MAX_CHUNK_WORDS = 2000
 
 
 class _IngestContext:
@@ -27,6 +31,34 @@ class _IngestContext:
         self.text: str | None = None
         self.chunks: list[str] = []
         self.stored_count = 0
+
+    def extract(self) -> str:
+        if self.data is None:
+            self.data = s3.download_bytes(self.s3_key)
+        self.text = parsers.extract_text(self.filename, self.data)
+        return self.text
+
+    def chunk(self, target_words: int | None = None, overlap_words: int | None = None) -> tuple[int, int]:
+        if self.text is None:
+            raise ValueError("extract_text must run first")
+        raw_tw = settings.chunk_target_words if target_words is None else int(target_words)
+        tw = max(MIN_CHUNK_WORDS, min(raw_tw, MAX_CHUNK_WORDS))
+        raw_ow = settings.chunk_overlap_words if overlap_words is None else int(overlap_words)
+        ow = max(0, min(raw_ow, tw - 1))
+        self.chunks = parsers.chunk_text(self.text, tw, ow)
+        return tw, ow
+
+    def embed_and_store(self, provider: LLMProvider) -> int:
+        if not (self.text or "").strip():
+            raise ValueError("document contained no extractable text")
+        if not self.chunks:
+            raise ValueError("plan_chunks must run first")
+        # Compute embeddings BEFORE deleting old chunks so failed calls keep prior data.
+        embeddings = provider.embed(self.chunks)
+        store = get_store()
+        store.delete_document_chunks(self.doc_id)  # reingest-safe: replace old chunks
+        self.stored_count = store.upsert_chunks(self.doc_id, self.s3_key, self.filename, self.chunks, embeddings)
+        return self.stored_count
 
 
 INGEST_SYSTEM_PROMPT = """You are a document ingestion agent for a RAG knowledge base.
@@ -40,13 +72,11 @@ JSON summary like {"stored": 3}. Never output the document text itself."""
 
 def _extract_tool(ctx: _IngestContext) -> Tool:
     def extract_text(parser: str = "auto") -> dict:
-        if ctx.data is None:
-            ctx.data = s3.download_bytes(ctx.s3_key)
-        parser_fn = parsers.parser_for(ctx.filename)
-        if parser_fn is None:
-            return {"error": f"no parser available for {ctx.filename}; unsupported file type"}
-        ctx.text = parser_fn(ctx.data)
-        return {"chars": len(ctx.text), "filename": ctx.filename, "preview": ctx.text[:300]}
+        try:
+            text = ctx.extract()
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {"chars": len(text), "filename": ctx.filename, "preview": text[:300]}
 
     return Tool(
         name="extract_text",
@@ -64,11 +94,10 @@ def _extract_tool(ctx: _IngestContext) -> Tool:
 
 def _plan_chunks_tool(ctx: _IngestContext) -> Tool:
     def plan_chunks(target_words: int | None = None, overlap_words: int | None = None) -> dict:
-        if ctx.text is None:
-            return {"error": "extract_text must run first"}
-        tw = int(target_words or settings.chunk_target_words)
-        ow = int(overlap_words or settings.chunk_overlap_words)
-        ctx.chunks = parsers.chunk_text(ctx.text, tw, ow)
+        try:
+            tw, ow = ctx.chunk(target_words, overlap_words)
+        except ValueError as exc:
+            return {"error": str(exc)}
         return {"chunk_count": len(ctx.chunks), "target_words": tw, "overlap_words": ow}
 
     return Tool(
@@ -86,17 +115,13 @@ def _plan_chunks_tool(ctx: _IngestContext) -> Tool:
     )
 
 
-def _embed_store_tool(ctx: _IngestContext, provider) -> Tool:
+def _embed_store_tool(ctx: _IngestContext, provider: LLMProvider) -> Tool:
     def embed_and_store() -> dict:
-        if not ctx.chunks:
-            return {"error": "plan_chunks must run first"}
-        if not (ctx.text or "").strip():
-            return {"error": "document contained no extractable text"}
-        store = get_store()
-        store.delete_document_chunks(ctx.doc_id)  # reingest-safe: replace old chunks
-        embeddings = provider.embed(ctx.chunks)
-        ctx.stored_count = store.upsert_chunks(ctx.doc_id, ctx.s3_key, ctx.filename, ctx.chunks, embeddings)
-        return {"stored": ctx.stored_count}
+        try:
+            stored = ctx.embed_and_store(provider)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {"stored": stored}
 
     return Tool(
         name="embed_and_store",
@@ -106,18 +131,12 @@ def _embed_store_tool(ctx: _IngestContext, provider) -> Tool:
     )
 
 
-def _deterministic_ingest(ctx: _IngestContext, provider) -> None:
-    if ctx.data is None:
-        ctx.data = s3.download_bytes(ctx.s3_key)
-    parser_fn = parsers.parser_for(ctx.filename)
-    if parser_fn is None:
-        raise ValueError(f"no parser available for {ctx.filename}")
-    ctx.text = parser_fn(ctx.data)
-    ctx.chunks = parsers.chunk_text(ctx.text)
-    store = get_store()
-    store.delete_document_chunks(ctx.doc_id)
-    embeddings = provider.embed(ctx.chunks)
-    ctx.stored_count = store.upsert_chunks(ctx.doc_id, ctx.s3_key, ctx.filename, ctx.chunks, embeddings)
+def _deterministic_ingest(ctx: _IngestContext, provider: LLMProvider) -> None:
+    if ctx.text is None:
+        ctx.extract()
+    if not ctx.chunks:
+        ctx.chunk()
+    ctx.embed_and_store(provider)
 
 
 def ingest_document(doc_id: str, s3_key: str, filename: str, mode: str | None = None) -> dict:

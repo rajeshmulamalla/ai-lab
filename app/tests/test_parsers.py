@@ -15,6 +15,12 @@ def test_chunk_text_sizes_and_overlap():
     assert first[-20:] == second[:20]  # overlap carried over
 
 
+def test_chunk_text_zero_overlap():
+    text = " ".join(f"w{i}" for i in range(10))
+    chunks = parsers.chunk_text(text, target_words=5, overlap_words=0)
+    assert chunks == ["w0 w1 w2 w3 w4", "w5 w6 w7 w8 w9"]
+
+
 def test_chunk_text_empty():
     assert parsers.chunk_text("") == []
 

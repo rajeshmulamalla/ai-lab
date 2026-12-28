@@ -25,6 +25,11 @@ def test_ask_requires_a_question():
     assert r.status_code == 400
 
 
+def test_ask_rejects_invalid_json():
+    r = client.post("/ask", content=b"{not json", headers={**AUTH, "Content-Type": "application/json"})
+    assert r.status_code == 400
+
+
 def test_ask_rejects_bad_secret():
     r = client.post("/ask", json={"question": "hi"}, headers={"X-Webhook-Secret": "nope"})
     assert r.status_code == 401
