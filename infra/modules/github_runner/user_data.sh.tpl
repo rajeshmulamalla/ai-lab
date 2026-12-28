@@ -3,8 +3,11 @@ set -e
 
 # System packages (aws-cli: not preinstalled on Amazon Linux 2023)
 yum update -y
-yum install -y git docker aws-cli
+yum install -y git docker aws-cli python3.11 python3.11-pip
 usermod -aG docker ec2-user
+# Docker daemon is needed by the Deploy workflow (builds the app image and
+# stages the tar on S3 for the k8s node — no registry is involved)
+systemctl enable --now docker
 
 # Install GitHub Actions self-hosted runner
 mkdir -p "${runner_dir}"
@@ -51,6 +54,15 @@ su ec2-user -c "cd '${runner_dir}' && ./config.sh \
   --unattended \
   --labels 'self-hosted,linux,k8s-runner' \
   --replace"
+
+# This repository uses the SHA-256 object format. Plain `git init` defaults to
+# sha1, which makes every fetch from this repo fail inside actions/checkout
+# with "couldn't find remote ref <sha>" (client-side, before any network).
+# Default the runner's git to sha256: the .env file is sourced by the runner
+# service and inherited by jobs (survives checkout@v4's temporary HOME
+# override), and the gitconfig covers any git run with the real HOME.
+echo "GIT_DEFAULT_HASH=sha256" >> "${runner_dir}/.env"
+su ec2-user -c "git config --global init.defaultObjectFormat sha256"
 
 # Install and start the runner as a system service
 ./svc.sh install ec2-user

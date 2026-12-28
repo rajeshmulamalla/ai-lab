@@ -15,10 +15,11 @@ spec:
     spec:
       containers:
         - name: app
-          # Replace with your real registry, e.g.:
-          # image: ghcr.io/<owner>/ai-lab-app:latest
-          # image: docker.io/<owner>/ai-lab-app:latest
-          image: ghcr.io/REPLACE_WITH_YOUR_IMAGE:latest
+          # Airgap pipeline: the Deploy workflow builds this image on the
+          # self-hosted runner and imports it into the k3s node's containerd
+          # via S3 — no registry. Never = kubelet must use that local image.
+          image: docker.io/library/ai-lab-app:latest
+          imagePullPolicy: Never
           ports:
             - containerPort: 8000
           env:
