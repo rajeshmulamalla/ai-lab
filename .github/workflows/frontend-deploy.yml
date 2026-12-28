@@ -1,0 +1,89 @@
+name: Frontend Deploy
+
+# Builds frontend/ (React + Vite) on ubuntu-latest, uploads dist/ to the
+# private S3 frontend bucket, and invalidates CloudFront. Manual only and
+# gated by the `infra-ops` environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Optional backend API origin (e.g. http://<node-ip>:30080). Falls back to VITE_API_BASE_URL repo variable."
+        required: false
+        default: ""
+
+permissions:
+  id-token: write # OIDC federation
+  contents: read
+
+concurrency:
+  group: frontend-deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: infra-ops
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+
+      - name: Resolve AWS role ARN
+        id: role
+        env:
+          ROLE_ARN_VAR: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          ROLE_ARN_SECRET: ${{ secrets.AWS_INFRA_ROLE_ARN }}
+        run: |
+          ARN="${ROLE_ARN_VAR:-$ROLE_ARN_SECRET}"
+          ARN="$(printf '%s' "$ARN" | tr -d '[:space:]')"
+          if [ -z "$ARN" ]; then
+            echo "::error::AWS_INFRA_ROLE_ARN is not configured."
+            exit 1
+          fi
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ steps.role.outputs.arn }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build frontend
+        working-directory: frontend
+        env:
+          INPUT_API_URL: ${{ inputs.api_base_url }}
+          VAR_API_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          export VITE_API_BASE_URL="${INPUT_API_URL:-$VAR_API_URL}"
+          npm install
+          npm run build
+
+      - name: Load frontend targets from SSM
+        run: |
+          BUCKET=$(aws ssm get-parameter --name /ai-lab/frontend/bucket --query Parameter.Value --output text)
+          DIST_ID=$(aws ssm get-parameter --name /ai-lab/frontend/distribution-id --query Parameter.Value --output text)
+          SITE_URL=$(aws ssm get-parameter --name /ai-lab/frontend/url --query Parameter.Value --output text)
+          {
+            echo "FRONTEND_BUCKET=${BUCKET}"
+            echo "CLOUDFRONT_DIST_ID=${DIST_ID}"
+            echo "FRONTEND_URL=${SITE_URL}"
+          } >> "$GITHUB_ENV"
+
+      - name: Sync dist/ to S3
+        run: aws s3 sync frontend/dist/ "s3://${FRONTEND_BUCKET}/" --delete
+
+      - name: Invalidate CloudFront cache
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${CLOUDFRONT_DIST_ID}" \
+            --paths "/*"
+          echo "Frontend deployed to: ${FRONTEND_URL}"
