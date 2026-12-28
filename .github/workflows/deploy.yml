@@ -83,10 +83,15 @@ jobs:
         run: |
           DOCS_BUCKET=$(aws ssm get-parameter --name /ai-lab/rag/bucket --query Parameter.Value --output text)
           IMAGE_KEY="images/app-${GITHUB_SHA}.tar"
+          # Write the tar to $RUNNER_TEMP, NOT /tmp: on this runner /tmp is a
+          # RAM-backed tmpfs capped at ~456 MB (half the memory), smaller than
+          # the ~576 MB image tar — docker save there fails with "no space
+          # left on device" (and without swap it OOM-kills the runner).
+          TARBALL="$RUNNER_TEMP/app-image.tar"
           docker build -t docker.io/library/ai-lab-app:latest app/
-          docker save docker.io/library/ai-lab-app:latest -o /tmp/app-image.tar
-          aws s3 cp /tmp/app-image.tar "s3://${DOCS_BUCKET}/${IMAGE_KEY}"
-          rm -f /tmp/app-image.tar
+          docker save docker.io/library/ai-lab-app:latest -o "$TARBALL"
+          aws s3 cp "$TARBALL" "s3://${DOCS_BUCKET}/${IMAGE_KEY}"
+          rm -f "$TARBALL"
           aws ssm put-parameter --name /ai-lab/app-image/latest \
             --type String --value "${IMAGE_KEY}" --overwrite
 
