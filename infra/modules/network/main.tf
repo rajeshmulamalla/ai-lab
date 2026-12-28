@@ -1,6 +1,29 @@
-variable "region" { type = string }
-variable "vpc_cidr" { type = string }
-variable "azs" { type = list(string) }
+variable "region" {
+  description = "AWS region for the VPC"
+  type        = string
+}
+
+variable "vpc_cidr" {
+  description = "CIDR block for the VPC"
+  type        = string
+}
+
+variable "azs" {
+  description = "Availability zones for the public subnets"
+  type        = list(string)
+}
+
+variable "ssh_ingress_cidrs" {
+  description = "CIDR blocks allowed to SSH into the runner and k8s node (narrow to your IP in production)"
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "nodeport_ingress_cidrs" {
+  description = "CIDR blocks allowed to reach Kubernetes NodePorts (webhook endpoints)"
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
 
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
@@ -47,7 +70,7 @@ resource "aws_security_group" "runner" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = var.ssh_ingress_cidrs
   }
 
   egress {
@@ -70,7 +93,7 @@ resource "aws_security_group" "k8s_node" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = var.ssh_ingress_cidrs
   }
 
   ingress {
@@ -86,7 +109,7 @@ resource "aws_security_group" "k8s_node" {
     from_port   = 30000
     to_port     = 32767
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = var.nodeport_ingress_cidrs
   }
 
   egress {

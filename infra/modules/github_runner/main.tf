@@ -37,6 +37,11 @@ variable "ssh_key_name" {
   type    = string
   default = null
 }
+variable "documents_bucket_base" {
+  description = "Base S3 bucket name for documents (suffixed with AWS account ID); must match modules/s3_documents"
+  type        = string
+  default     = "ai-lab-documents"
+}
 
 # Amazon Linux 2023 is required: the Actions runner bundles node20, which
 # needs glibc >= 2.28. Amazon Linux 2 ships glibc 2.26, so runsvc.sh (the
@@ -86,10 +91,10 @@ resource "aws_iam_role_policy" "runner_get_parameters" {
       Action = "ssm:GetParameter"
       Resource = concat(
         [
-          "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.runner_registration_token_ssm}",
-          "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${var.kubeconfig_ssm}",
+          "${local.ssm_arn_prefix}${var.runner_registration_token_ssm}",
+          "${local.ssm_arn_prefix}${var.kubeconfig_ssm}",
         ],
-        [for p in var.extra_ssm_parameters : "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${p}"]
+        [for p in var.extra_ssm_parameters : "${local.ssm_arn_prefix}${p}"]
       )
     }]
   })
@@ -112,19 +117,22 @@ resource "aws_iam_role_policy" "runner_app_image" {
       {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter", "ssm:PutParameter"]
-        Resource = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/ai-lab/app-image/*"
+        Resource = "${local.ssm_arn_prefix}/ai-lab/app-image/*"
       },
       {
         Effect   = "Allow"
         Action   = "s3:PutObject"
-        Resource = "arn:aws:s3:::ai-lab-documents-${data.aws_caller_identity.current.account_id}/images/*"
+        Resource = "arn:aws:s3:::${local.documents_bucket}/images/*"
       },
     ]
   })
 }
 
 locals {
-  runner_dir = "/home/ec2-user/actions-runner"
+  account_id       = data.aws_caller_identity.current.account_id
+  ssm_arn_prefix   = "arn:aws:ssm:${var.region}:${local.account_id}:parameter"
+  documents_bucket = "${var.documents_bucket_base}-${local.account_id}"
+  runner_dir       = "/home/ec2-user/actions-runner"
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
     region                        = var.region
     github_owner                  = var.github_owner

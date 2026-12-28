@@ -71,6 +71,12 @@ variable "infra_environment" {
 
 provider "aws" {
   region = var.region
+  default_tags {
+    tags = {
+      Project   = "ai-lab"
+      ManagedBy = "terraform"
+    }
+  }
 }
 
 locals {
