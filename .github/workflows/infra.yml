@@ -1,0 +1,171 @@
+name: Infra
+
+# Terraform plan / apply / destroy for the whole stack, on GitHub-HOSTED
+# runners via OIDC — never on the self-hosted runner (destroy deletes it).
+#
+# One-time setup (docs/deployment-runbook.md — "Infra workflow"):
+#   1. cd infra/github_oidc && terraform init && terraform apply
+#   2. copy the role_arn output into the repo Actions VARIABLE
+#      AWS_INFRA_ROLE_ARN (Settings -> Secrets and variables -> Actions)
+#   3. optional protection: Settings -> Environments -> infra-ops ->
+#      required reviewers (+ deployment branches: main only)
+#
+# No AWS keys are stored anywhere: the job assumes ai-lab-github-infra via a
+# short-lived OIDC token trusted only for this repo's main branch and the
+# infra-ops environment. Dispatch from main (the default).
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Infrastructure operation"
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+        default: plan
+        required: true
+      confirm_destroy:
+        description: 'Required for destroy: type "destroy"'
+        default: ""
+        required: false
+
+permissions:
+  id-token: write # OIDC federation
+  contents: read
+
+jobs:
+  plan:
+    name: terraform plan
+    if: inputs.action == 'plan'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.5.7
+
+      # infra/main.tf keeps its backend block commented (no account ids in
+      # the repo) — inject the S3 backend here with the account id computed
+      # at runtime from the assumed role.
+      - name: Inject S3 backend
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          cat > infra/_ci_backend.tf <<EOF
+          terraform {
+            backend "s3" {
+              bucket         = "ai-lab-terraform-state-${ACCOUNT}"
+              key            = "ai-lab/main.tfstate"
+              region         = "us-east-1"
+              dynamodb_table = "ai-lab-terraform-locks"
+              encrypt        = true
+            }
+          }
+          EOF
+
+      - name: terraform init
+        run: terraform -chdir=infra init -input=false
+
+      - name: terraform validate
+        run: terraform -chdir=infra validate
+
+      - name: terraform plan (preview changes)
+        run: |
+          terraform -chdir=infra plan -input=false -no-color \
+            -var="github_owner=${{ github.repository_owner }}" \
+            -var="github_repo=${{ github.event.repository.name }}"
+
+  apply-or-destroy:
+    name: terraform ${{ inputs.action }}
+    if: inputs.action == 'apply' || inputs.action == 'destroy'
+    runs-on: ubuntu-latest
+    # If protection rules are configured on this environment in GitHub
+    # (required reviewers), the job waits for approval before running.
+    environment: infra-ops
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.5.7
+
+      - name: Inject S3 backend
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          cat > infra/_ci_backend.tf <<EOF
+          terraform {
+            backend "s3" {
+              bucket         = "ai-lab-terraform-state-${ACCOUNT}"
+              key            = "ai-lab/main.tfstate"
+              region         = "us-east-1"
+              dynamodb_table = "ai-lab-terraform-locks"
+              encrypt        = true
+            }
+          }
+          EOF
+
+      - name: terraform init
+        run: terraform -chdir=infra init -input=false
+
+      # terraform.tfvars is gitignored; pass the repo variables explicitly.
+      # (If this apply recreates the runner, the SSM registration token must
+      # be fresh — refreshed here when the optional secret is configured.)
+      - name: Refresh runner registration token (optional)
+        if: inputs.action == 'apply'
+        env:
+          PAT: ${{ secrets.GH_PAT_RUNNER_ADMIN }}
+        run: |
+          if [ -n "$PAT" ]; then
+            TOKEN=$(curl -sf -X POST \
+              -H "Authorization: Bearer $PAT" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token" \
+              | jq -r .token)
+            aws ssm put-parameter --name /ai-lab/runner/registration-token \
+              --type SecureString --value "$TOKEN" --overwrite
+            echo "Runner registration token refreshed."
+          else
+            echo "::warning::No GH_PAT_RUNNER_ADMIN secret set. If this apply recreates the runner, put a fresh registration token in SSM first (runbook Step 2) or registration will fail."
+          fi
+
+      - name: terraform apply
+        if: inputs.action == 'apply'
+        run: |
+          terraform -chdir=infra apply -input=false -no-color -auto-approve \
+            -var="github_owner=${{ github.repository_owner }}" \
+            -var="github_repo=${{ github.event.repository.name }}"
+
+      - name: Confirm destroy
+        if: inputs.action == 'destroy' && inputs.confirm_destroy != 'destroy'
+        run: |
+          echo "::error::Refusing to destroy: set the confirm_destroy input to \"destroy\"."
+          exit 1
+
+      - name: terraform destroy
+        if: inputs.action == 'destroy' && inputs.confirm_destroy == 'destroy'
+        run: |
+          terraform -chdir=infra destroy -input=false -no-color -auto-approve \
+            -var="github_owner=${{ github.repository_owner }}" \
+            -var="github_repo=${{ github.event.repository.name }}"
+
+      # The airgap image pointers reference the old (deleted) bucket —
+      # remove them or the next node's importer timer errors every 30s.
+      - name: Post-destroy SSM cleanup
+        if: inputs.action == 'destroy' && inputs.confirm_destroy == 'destroy'
+        run: |
+          aws ssm delete-parameter --name /ai-lab/app-image/latest 2>/dev/null || true
+          aws ssm delete-parameter --name /ai-lab/app-image/imported 2>/dev/null || true
+          echo "Removed /ai-lab/app-image/* parameters."
+          echo "The self-hosted runner now shows Offline in GitHub -> Settings -> Actions -> Runners; remove it there when convenient."
