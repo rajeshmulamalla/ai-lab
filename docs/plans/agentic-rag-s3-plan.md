@@ -140,7 +140,7 @@ Agent design:
 
 ## 8. GitHub Actions changes
 
-- `deploy.yml` — also creates `rag-secrets` from new repo secrets
+- `app-deploy.yml` — also creates `rag-secrets` from new repo secrets
   (`OPENAI_API_KEY`, optional `OPENAI_BASE_URL`, `RAG_MODEL`, `EMBED_MODEL`)
 - `ci.yml` — unchanged; new mocked rag tests run automatically
 
