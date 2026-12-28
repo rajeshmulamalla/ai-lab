@@ -5,7 +5,11 @@
 *.tfstate.*
 *.tfvars
 !terraform.tfvars.example
+infra/tfplan
 crash.log
+
+# Logs
+logs_*/
 
 # IDE
 .idea/
