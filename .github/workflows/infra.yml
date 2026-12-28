@@ -49,9 +49,29 @@ jobs:
           # GIT_DEFAULT_HASH=sha256 in its .env.
           GIT_DEFAULT_HASH: sha256
 
+      # Resolve the OIDC role ARN from the repo Actions VARIABLES
+      # (Settings -> Secrets and variables -> Actions -> Variables tab),
+      # falling back to a same-named SECRET in case that's where it was
+      # stored. Fail with an explicit instruction if neither is set, instead
+      # of the cryptic "could not load credentials from any providers".
+      # Whitespace is stripped (trailing newlines from pasting break the ARN).
+      - name: Resolve AWS role ARN
+        id: role
+        run: |
+          ARN="${{ vars.AWS_INFRA_ROLE_ARN }}"
+          if [ -z "$ARN" ]; then
+            ARN="${{ secrets.AWS_INFRA_ROLE_ARN }}"
+          fi
+          ARN="$(printf '%s' "$ARN" | tr -d '[:space:]')"
+          if [ -z "$ARN" ]; then
+            echo "::error::AWS_INFRA_ROLE_ARN not found. GitHub -> Settings -> Secrets and variables -> Actions -> Variables tab -> New repository variable: AWS_INFRA_ROLE_ARN = <role_arn output from infra/github_oidc terraform apply>"
+            exit 1
+          fi
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          role-to-assume: ${{ steps.role.outputs.arn }}
           aws-region: us-east-1
 
       - uses: hashicorp/setup-terraform@v3
@@ -104,9 +124,29 @@ jobs:
           # GIT_DEFAULT_HASH=sha256 in its .env.
           GIT_DEFAULT_HASH: sha256
 
+      # Resolve the OIDC role ARN from the repo Actions VARIABLES
+      # (Settings -> Secrets and variables -> Actions -> Variables tab),
+      # falling back to a same-named SECRET in case that's where it was
+      # stored. Fail with an explicit instruction if neither is set, instead
+      # of the cryptic "could not load credentials from any providers".
+      # Whitespace is stripped (trailing newlines from pasting break the ARN).
+      - name: Resolve AWS role ARN
+        id: role
+        run: |
+          ARN="${{ vars.AWS_INFRA_ROLE_ARN }}"
+          if [ -z "$ARN" ]; then
+            ARN="${{ secrets.AWS_INFRA_ROLE_ARN }}"
+          fi
+          ARN="$(printf '%s' "$ARN" | tr -d '[:space:]')"
+          if [ -z "$ARN" ]; then
+            echo "::error::AWS_INFRA_ROLE_ARN not found. GitHub -> Settings -> Secrets and variables -> Actions -> Variables tab -> New repository variable: AWS_INFRA_ROLE_ARN = <role_arn output from infra/github_oidc terraform apply>"
+            exit 1
+          fi
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          role-to-assume: ${{ steps.role.outputs.arn }}
           aws-region: us-east-1
 
       - uses: hashicorp/setup-terraform@v3
