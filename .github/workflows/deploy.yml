@@ -8,9 +8,6 @@ on:
 jobs:
   deploy:
     runs-on: self-hosted
-    permissions:
-      # lets the job's GITHUB_TOKEN push the app image to ghcr.io
-      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -73,27 +70,46 @@ jobs:
             --from-literal=TEAMS_WEBHOOK_SECRET="${TEAMS_WEBHOOK_SECRET}" \
             --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
 
-      - name: Build and push app image to GHCR
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # ---------------------------------------------------------------------
+      # Airgap image pipeline (no container registry):
+      #   1. build the app image with the runner's docker
+      #   2. docker save -> tar -> upload to S3 (images/ prefix)
+      #   3. point SSM /ai-lab/app-image/latest at the new key
+      #   4. the k8s node's import-app-image.timer picks it up within 30s,
+      #      imports it into containerd and publishes the imported marker
+      #   5. wait for the marker, then roll out
+      # ---------------------------------------------------------------------
+      - name: Build and stage app image on S3
         run: |
-          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker build -t "ghcr.io/${{ github.repository_owner }}/ai-lab-app:latest" app/
-          docker push "ghcr.io/${{ github.repository_owner }}/ai-lab-app:latest"
+          DOCS_BUCKET=$(aws ssm get-parameter --name /ai-lab/rag/bucket --query Parameter.Value --output text)
+          IMAGE_KEY="images/app-${GITHUB_SHA}.tar"
+          docker build -t docker.io/library/ai-lab-app:latest app/
+          docker save docker.io/library/ai-lab-app:latest -o /tmp/app-image.tar
+          aws s3 cp /tmp/app-image.tar "s3://${DOCS_BUCKET}/${IMAGE_KEY}"
+          rm -f /tmp/app-image.tar
+          aws ssm put-parameter --name /ai-lab/app-image/latest \
+            --type String --value "${IMAGE_KEY}" --overwrite
 
-      - name: Create GHCR pull secret for the cluster
-        env:
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+      - name: Wait for the k8s node to import the image
         run: |
-          kubectl --kubeconfig kubeconfig.yaml create secret docker-registry regcred \
-            --namespace ai-lab \
-            --docker-server=ghcr.io \
-            --docker-username="${{ github.repository_owner }}" \
-            --docker-password="$GHCR_TOKEN" \
-            --dry-run=client -o yaml | kubectl --kubeconfig kubeconfig.yaml apply -n ai-lab -f -
+          IMAGE_KEY="images/app-${GITHUB_SHA}.tar"
+          for i in $(seq 1 36); do
+            IMPORTED=$(aws ssm get-parameter --name /ai-lab/app-image/imported \
+              --query Parameter.Value --output text 2>/dev/null || true)
+            if [ "$IMPORTED" = "$IMAGE_KEY" ]; then
+              echo "Image ${IMAGE_KEY} imported into the k3s containerd."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::k8s node did not import ${IMAGE_KEY} within 360s"
+          exit 1
 
       - name: Apply Kubernetes manifests
         run: kubectl --kubeconfig kubeconfig.yaml apply -f infra/k8s/pvc.yaml -f infra/k8s/deployment.yaml -f infra/k8s/service.yaml
+
+      - name: Restart rollout (pick up the newly imported local image)
+        run: kubectl --kubeconfig kubeconfig.yaml rollout restart deployment/app -n ai-lab
 
       - name: Wait for rollout
         run: kubectl --kubeconfig kubeconfig.yaml rollout status deployment/app -n ai-lab --timeout=300s

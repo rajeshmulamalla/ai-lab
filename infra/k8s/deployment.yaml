@@ -13,11 +13,13 @@ spec:
       labels:
         app: ai-lab-app
     spec:
-      imagePullSecrets:
-        - name: regcred
       containers:
         - name: app
-          image: ghcr.io/rajeshmulamalla/ai-lab-app:latest
+          # Airgap pipeline: the Deploy workflow builds this image on the
+          # self-hosted runner and imports it into the k3s node's containerd
+          # via S3 — no registry. Never = kubelet must use that local image.
+          image: docker.io/library/ai-lab-app:latest
+          imagePullPolicy: Never
           ports:
             - containerPort: 8000
           env:

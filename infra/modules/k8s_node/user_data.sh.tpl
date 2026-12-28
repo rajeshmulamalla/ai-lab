@@ -45,3 +45,71 @@ aws ssm put-parameter \
   --value "file:///tmp/kubeconfig.published.yaml" \
   --overwrite \
   --region "${region}"
+
+# ---------------------------------------------------------------------------
+# Airgap app-image importer (no container registry).
+#
+# The Deploy workflow builds the app image on the GitHub runner, uploads the
+# docker-save tar to s3://<documents bucket>/images/<key>, and points the SSM
+# parameter /ai-lab/app-image/latest at that key. The systemd timer below
+# polls the parameter; when it changes, the tar is downloaded and imported
+# into the k3s containerd. Pods reference the image with imagePullPolicy:
+# Never, so the cluster never talks to a registry.
+#
+# The script is written with __REGION__/__BUCKET__ placeholders in a quoted
+# heredoc (so nothing else is interpolated) and substituted afterwards.
+# ---------------------------------------------------------------------------
+
+cat > /usr/local/bin/import-app-image.sh <<'SCRIPT_EOF'
+#!/bin/bash
+set -euo pipefail
+
+REGION="__REGION__"
+BUCKET="__BUCKET__"
+LATEST_SSM="/ai-lab/app-image/latest"
+IMPORTED_SSM="/ai-lab/app-image/imported"
+MARKER=/var/lib/ai-lab/imported-image
+
+LATEST=$(aws ssm get-parameter --name "$LATEST_SSM" --query Parameter.Value --output text --region "$REGION" 2>/dev/null) || exit 0
+[ -n "$LATEST" ] || exit 0
+[ -f "$MARKER" ] && [ "$(cat "$MARKER")" = "$LATEST" ] && exit 0
+
+echo "import-app-image: new image tar $LATEST"
+TMP=$(mktemp /var/tmp/app-image.XXXXXXXX.tar)
+trap 'rm -f "$TMP"' EXIT
+aws s3 cp "s3://$BUCKET/$LATEST" "$TMP" --region "$REGION"
+k3s ctr --namespace k8s.io images import "$TMP"
+
+mkdir -p /var/lib/ai-lab
+printf '%s' "$LATEST" > "$MARKER"
+aws ssm put-parameter --name "$IMPORTED_SSM" --type String --value "$LATEST" \
+  --overwrite --region "$REGION"
+echo "import-app-image: imported $LATEST"
+SCRIPT_EOF
+sed -i "s/__REGION__/${region}/; s/__BUCKET__/${documents_bucket}/" /usr/local/bin/import-app-image.sh
+chmod +x /usr/local/bin/import-app-image.sh
+
+cat > /etc/systemd/system/import-app-image.service <<'SERVICE_EOF'
+[Unit]
+Description=Import the airgap app image from S3 into the k3s containerd
+After=network-online.target k3s.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/import-app-image.sh
+SERVICE_EOF
+
+cat > /etc/systemd/system/import-app-image.timer <<'TIMER_EOF'
+[Unit]
+Description=Poll every 30s for a new app image tar on S3
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+TIMER_EOF
+systemctl daemon-reload
+systemctl enable --now import-app-image.timer
