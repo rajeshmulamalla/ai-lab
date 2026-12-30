@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -78,7 +79,23 @@ async def lifespan(app: FastAPI):
         worker_task = asyncio.create_task(worker.run_worker_loop())
     else:
         logger.info("SQS queue not configured; uploads are processed in-process")
+
+    # Patchless Mitigation Platform, Phase 1: enroll this workload with the
+    # control plane when explicitly enabled (local compose lab). The AWS
+    # deployment never sets AI_LAB_GUARD, so this stays inert there.
+    guard = None
+    if os.getenv("AI_LAB_GUARD"):
+        try:
+            from ai_lab_guard import install as install_guard
+
+            guard = install_guard(app)
+        except Exception:
+            logger.exception("ai_lab_guard unavailable; continuing without it")
+
     yield
+
+    if guard:
+        await asyncio.to_thread(guard.stop)
     if worker_task:
         worker_task.cancel()
         await asyncio.gather(worker_task, return_exceptions=True)
