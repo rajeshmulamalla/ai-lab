@@ -1,0 +1,6 @@
+# Test-only dependencies (installed on top of requirements.txt).
+# httpx2: recent starlette.testclient versions require the httpx2 package —
+# fastapi.testclient.TestClient fails at import time without it.
+-r requirements.txt
+pytest
+httpx2

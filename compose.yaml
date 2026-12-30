@@ -1,0 +1,65 @@
+# Phase 1 local lab: PostgreSQL 16 + control plane + reference chatbot.
+#
+#   make certs   # once: dev CA + server + node client certs (infra/certs/out)
+#   make lab-up  # build & start everything
+#   curl ...     # see scripts/verify-phase1.sh
+#
+# mTLS: the control plane enforces client certificates as soon as
+# infra/certs/out/ca.crt exists (uvicorn --ssl-cert-reqs). The chatbot and
+# the host stub authenticate with their own node certs minted from the dev CA.
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ai_lab
+      POSTGRES_PASSWORD: ai_lab # dev-only credential, local lab
+      POSTGRES_DB: ai_lab
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_lab -d ai_lab"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  control-plane:
+    build:
+      context: ./control-plane
+      dockerfile: api/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://ai_lab:ai_lab@db:5432/ai_lab
+      # TLS material is mounted by infra/certs (make certs); when present,
+      # entrypoint adds --ssl-* flags — see control-plane/api/entrypoint.sh
+      SSL_CERTFILE: /certs/server.crt
+      SSL_KEYFILE: /certs/server.key
+      SSL_CA_CERTS: /certs/ca.crt
+    volumes:
+      - ./infra/certs/out:/certs:ro
+    ports:
+      - "127.0.0.1:8443:8443"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  rag-chatbot:
+    build:
+      context: .
+      dockerfile: apps/rag-chatbot/Dockerfile.lab
+    environment:
+      AI_LAB_GUARD: "1"
+      AI_LAB_CONTROL_PLANE_URL: https://control-plane:8443
+      AI_LAB_GUARD_CERT: /certs/node-rag-chatbot.crt
+      AI_LAB_GUARD_KEY: /certs/node-rag-chatbot.key
+      AI_LAB_GUARD_CA: /certs/ca.crt
+      AI_LAB_GUARD_HOST_ID: node-rag-chatbot
+      AI_LAB_GUARD_WORKLOAD_ID: apps/rag-chatbot
+    volumes:
+      - ./infra/certs/out:/certs:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      - control-plane
+
+volumes:
+  pgdata:

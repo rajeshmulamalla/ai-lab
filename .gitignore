@@ -23,6 +23,15 @@ __pycache__/
 # Kubernetes / secrets
 kubeconfig.yaml
 
+# Internal planning docs — must not land in the (eventually public) repo
+docs/AI-Lab Patchless Mitigation Platform - Phased Implementation Plan.docx
+docs/Autonomous CVE & Zero-Day Mitigation Framework - Architecture Diagram.jpg
+docs/plans/patchless-mitigation-phase1-plan.md
+
+# Phase 1 local lab: dev CA keys & issued certificates (scripts are tracked)
+infra/certs/out/
+
+
 # Frontend
 frontend/node_modules/
 frontend/dist/

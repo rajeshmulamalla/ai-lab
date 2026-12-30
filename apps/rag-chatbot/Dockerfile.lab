@@ -1,0 +1,22 @@
+# Lab image for the local compose stack: the reference chatbot with the
+# ai_lab_guard SDK installed (the production Dockerfile stays SDK-free —
+# the AWS deployment never sets AI_LAB_GUARD).
+#
+# Build context is the REPO ROOT (see compose.yaml) so the SDK can be copied in.
+
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY sdk/python-plugin /build/sdk/python-plugin
+RUN pip install --no-cache-dir /build/sdk/python-plugin && rm -rf /build
+
+COPY apps/rag-chatbot/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY apps/rag-chatbot/main.py .
+COPY apps/rag-chatbot/rag ./rag
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
