@@ -108,7 +108,7 @@ jobs:
           # the ~576 MB image tar — docker save there fails with "no space
           # left on device" (and without swap it OOM-kills the runner).
           TARBALL="${RUNNER_TEMP}/app-image.tar"
-          docker build -t "${IMAGE_REF}" app/
+          docker build -t "${IMAGE_REF}" apps/rag-chatbot/
           docker save "${IMAGE_REF}" -o "$TARBALL"
           aws s3 cp "$TARBALL" "s3://${DOCS_BUCKET}/${IMAGE_KEY}"
           rm -f "$TARBALL"
