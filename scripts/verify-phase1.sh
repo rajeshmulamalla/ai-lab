@@ -22,7 +22,7 @@ no_client()   { curl -sS --cacert "$CA" "$@"; }
 # ---------------------------------------------------------------- 1. inventory
 log "1. chatbot node online in GET /v1/inventory"
 JSON=$(with_client "$BASE_URL/v1/inventory")
-echo "$JSON" | python3 - <<'PY'
+echo "$JSON" | python3 -c '
 import json, sys
 inv = json.load(sys.stdin)
 hosts = {n["host_id"]: n["status"] for n in inv["nodes"]}
@@ -31,7 +31,7 @@ assert hosts.get("node-rag-chatbot") == "online", f"chatbot node not online: {ho
 wl = [n["workloads"] for n in inv["nodes"] if n["host_id"] == "node-rag-chatbot"][0]
 assert wl and wl[0]["sbom_digest"], "workload has no sbom digest"
 print("ok: chatbot node online, workload digest present")
-PY
+' || die "inventory check failed"
 
 # ---------------------------------------------------------------- 2. mTLS rejects
 log "2. mTLS rejects unauthenticated requests"

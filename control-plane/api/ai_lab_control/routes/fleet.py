@@ -87,11 +87,23 @@ def heartbeat(
         wl = session.scalar(
             select(Workload).where(Workload.workload_id == req.workload.workload_id)
         )
-        if wl is not None:
-            wl.pid = req.workload.pid or wl.pid
-            if req.workload.sbom_digest:
-                wl.sbom_digest = req.workload.sbom_digest
-            wl.last_seen = utcnow()
+        if wl is None:
+            # Heartbeats are often a workload's first contact after a restart;
+            # create the workload record here so an earlier registration
+            # failure (e.g. control plane briefly down) doesn't strand it.
+            wl = Workload(workload_id=req.workload.workload_id)
+            session.add(wl)
+            _audit(
+                session,
+                req.host_id,
+                "workload.registered_via_heartbeat",
+                {"workload_id": req.workload.workload_id},
+            )
+        wl.node_id = node.id
+        wl.pid = req.workload.pid or wl.pid
+        if req.workload.sbom_digest:
+            wl.sbom_digest = req.workload.sbom_digest
+        wl.last_seen = utcnow()
     session.flush()
     return {"status": "ok"}
 

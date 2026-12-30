@@ -75,6 +75,26 @@ def test_workload_register_and_digest_flip(client):
     assert node["workloads"][0]["status"] == "online"
 
 
+def test_heartbeat_creates_missing_workload(client):
+    """A heartbeat arriving before registration (e.g. control plane was down
+    at startup) must materialize the workload record instead of dropping it."""
+    client.post("/v1/enroll", json={"host_id": "host-hb-create"})
+    hb = client.post(
+        "/v1/heartbeats",
+        json={
+            "host_id": "host-hb-create",
+            "workload": {"workload_id": "apps/late-workload", "sbom_digest": "c" * 64},
+        },
+    )
+    assert hb.status_code == 200
+    inv = client.get("/v1/inventory").json()
+    node = next(n for n in inv["nodes"] if n["host_id"] == "host-hb-create")
+    wls = {w["workload_id"]: w for w in node["workloads"]}
+    assert "apps/late-workload" in wls
+    assert wls["apps/late-workload"]["sbom_digest"] == "c" * 64
+    assert wls["apps/late-workload"]["status"] == "online"
+
+
 def test_heartbeat_synthesizes_unknown_node(client):
     """Agents may restart before their enroll landed — heartbeats must not 500."""
     resp = client.post("/v1/heartbeats", json={"host_id": "host-ghost"})
