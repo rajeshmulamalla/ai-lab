@@ -24,7 +24,9 @@ services:
       retries: 30
 
   control-plane:
-    build: ./control-plane
+    build:
+      context: ./control-plane
+      dockerfile: api/Dockerfile
     environment:
       DATABASE_URL: postgresql+psycopg://ai_lab:ai_lab@db:5432/ai_lab
       # TLS material is mounted by infra/certs (make certs); when present,

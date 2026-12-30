@@ -89,6 +89,11 @@ async def lifespan(app: FastAPI):
             from ai_lab_guard import install as install_guard
 
             guard = install_guard(app)
+            if guard is not None:
+                # Apps with a lifespan do NOT run add_event_handler("startup")
+                # callbacks — start the guard explicitly here (in a worker
+                # thread so the enrollment calls don't block the event loop).
+                await asyncio.to_thread(guard.start)
         except Exception:
             logger.exception("ai_lab_guard unavailable; continuing without it")
 

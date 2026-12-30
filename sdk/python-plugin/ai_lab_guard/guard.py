@@ -52,11 +52,13 @@ class Guard:
         host_id: str,
         workload_id: str,
         app_name: str = DEFAULT_APP_NAME,
+        interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
     ):
         self.client = ControlPlaneClient(base_url, cert, key, ca)
         self.host_id = host_id
         self.workload_id = workload_id
         self.app_name = app_name
+        self.interval_seconds = interval_seconds
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -99,12 +101,12 @@ class Guard:
         if self._thread is None:
             return
         self._stop.set()
-        self._thread.join(timeout=HEARTBEAT_INTERVAL_SECONDS + 5)
+        self._thread.join(timeout=self.interval_seconds + 5)
         self.client.close()
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            self._stop.wait(HEARTBEAT_INTERVAL_SECONDS)
+            self._stop.wait(self.interval_seconds)
             if self._stop.is_set():
                 break
             try:

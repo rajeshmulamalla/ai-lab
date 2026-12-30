@@ -10,8 +10,13 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 # Make the installed ai_lab_control package importable when alembic runs
-# from a source checkout (the container image installs it via pip).
-sys.path.insert(0, os.environ.get("AI_LAB_CONTROL_API_DIR", "../../api"))
+# from a source checkout (the container image installs it via pip). Resolve
+# the fallback against this file, not the cwd — alembic can be invoked from
+# any directory.
+_DEFAULT_API_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "api")
+)
+sys.path.insert(0, os.environ.get("AI_LAB_CONTROL_API_DIR", _DEFAULT_API_DIR))
 
 from ai_lab_control.config import DATABASE_URL  # noqa: E402
 from ai_lab_control.models import Base  # noqa: E402

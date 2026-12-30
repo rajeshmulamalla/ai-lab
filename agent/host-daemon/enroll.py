@@ -50,6 +50,7 @@ def main() -> int:
         host_id=args.host_id,
         workload_id="host-daemon",
         app_name="host-daemon",
+        interval_seconds=args.interval,
     )
     guard.start()
     log.info("enrolled/registered host %s; heartbeating every %.0fs", args.host_id, args.interval)
